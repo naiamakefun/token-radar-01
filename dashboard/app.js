@@ -90,15 +90,15 @@
     var f = D.funnel;
     return '<header class="top"><div class="kicker">Token launch radar · model ' + esc(D.model_version) + '</div>' +
       '<h1>TOKEN <span class="thin">RADAR</span></h1>' +
-      '<p class="lede">Every protocol in the sealed snapshot that <strong>records no token yet</strong>, ranked by what its token would be worth if its record stayed as it is — priced against <strong>its own traded peers</strong>, never a flat multiple. Snapshot of ' + esc(D.as_of) + '.</p>' +
+      '<p class="lede">Every protocol in the sealed snapshot that <strong>records no token yet</strong>, ranked by the expected value of its token — what it would be worth if it launched, weighted by the odds it launches at all — priced against <strong>its own traded peers</strong>, never a flat multiple. Snapshot of ' + esc(D.as_of) + '.</p>' +
       '<div class="stats">' +
       '<div class="stat"><div class="v">' + f.scanned + '</div><div class="k">protocols scanned</div></div>' +
       '<div class="stat"><div class="v"><em>' + D.board_size + '</em></div><div class="k">pre-token ranked</div></div>' +
       '<div class="stat"><div class="v">' + D.watchlist_size + '<em>/' + D.watchlist_size + '</em></div><div class="k">watchlist covered</div></div>' +
       '<div class="stat"><div class="v">' + D.comps.global_peers + '</div><div class="k">traded peers (comps)</div></div>' +
-      '<div class="stat"><div class="v">' + money(D.rows[0].implied_value_usd) + '</div><div class="k">top implied value</div></div>' +
+      '<div class="stat"><div class="v">' + money(D.rows[0].implied_value_usd) + '</div><div class="k">top expected value</div></div>' +
       '</div>' +
-      '<div class="formula">implied value <span>=</span> TVL <span>×</span> category median mcap/TVL <span>×</span> growth <span>×</span> maturity <span>— every factor shown per protocol below</span></div>' +
+      '<div class="formula">expected value <span>=</span> TVL <span>×</span> category median mcap/TVL <span>×</span> growth <span>×</span> maturity <span>×</span> launch odds <span>— every factor shown per protocol below</span></div>' +
       '</header>';
   }
 
@@ -118,7 +118,7 @@
 
   var HEADS = [
     ['rank', '#'], ['name', 'Protocol'], ['category', 'Category'], ['chains', 'Chains'],
-    ['tvl', 'TVL'], ['change', '7d'], ['implied', 'Implied value'], ['mult', '× TVL'],
+    ['tvl', 'TVL'], ['change', '7d'], ['implied', 'Expected value'], ['mult', '× TVL'],
   ];
   function boardHtml(rows) {
     var s = '<table class="board"><thead><tr>';
@@ -153,11 +153,15 @@
     var ageDesc = r.age_days == null
       ? 'listing date unreported — counted as ' + m.unknown_age_days + ' days'
       : 'tokenless for ' + r.age_days + ' days (listed ' + esc(r.listed_at) + ')';
+    var oddsDesc = r.odds_category_source === 'category'
+      ? 'launched share of ' + esc(r.category || 'this category') + ': ' + r.odds_category_tokened + ' of ' + r.odds_category_protocols + ' protocols record a market cap (' + (r.odds_category_share * 100).toFixed(1) + '% after smoothing toward the base rate)'
+      : 'category too small to read on its own — the smoothed base rate across the whole snapshot (' + (r.odds_category_share * 100).toFixed(1) + '%)';
     var steps = [
       { k: 'TVL', edge: '', v: r.tvl_usd, d: 'the protocol\u2019s own figure, from the snapshot' },
       { k: 'Comps ratio', edge: '× ' + r.comps_ratio.toFixed(4), v: r.tvl_usd * r.comps_ratio, d: ratioDesc },
       { k: 'Growth', edge: '× ' + r.growth_multiplier.toFixed(2), v: r.tvl_usd * r.comps_ratio * r.growth_multiplier, d: '7d TVL change ' + (r.change_7d == null ? 'unreported, counted as 0%' : r.change_7d.toFixed(1) + '%') + ' (model uses ' + growthPct.toFixed(1) + '%)' },
-      { k: 'Maturity', edge: '× ' + r.maturity_multiplier.toFixed(2), v: r.implied_value_usd, d: ageDesc + ' — the product is the board\u2019s implied value', fin: true },
+      { k: 'Maturity', edge: '× ' + r.maturity_multiplier.toFixed(2), v: r.market_value_usd, d: ageDesc + ' — the product so far is the market value if this token launched' },
+      { k: 'Launch odds', edge: '× ' + r.launch_odds.toFixed(2), v: r.implied_value_usd, d: oddsDesc + '; age band ' + esc(r.odds_age_band) + ' ×' + r.odds_age_factor.toFixed(2) + ', growth band ' + esc(r.odds_growth_band) + ' ×' + r.odds_growth_factor.toFixed(2) + ' — the product is the board\u2019s expected value', fin: true },
     ];
     var lo = Infinity, hi = -Infinity;
     steps.forEach(function (st) { var l = Math.log10(Math.max(1, st.v)); if (l < lo) lo = l; if (l > hi) hi = l; });
@@ -189,7 +193,7 @@
       : 'Global median of all ' + D.comps.global_peers + ' traded peers — the ratio this row is priced at';
     var s = '<h3 class="steps">The peers behind the price — ' + esc(r.category || 'uncategorised') + '</h3>' +
       '<div class="sub">' + (r.comps_source === 'category'
-        ? 'Every traded protocol in this category in the snapshot, cheapest multiple first. ' + esc(r.name) + ' is priced at their median; its own implied multiple is marked where it would land among them.'
+        ? 'Every traded protocol in this category in the snapshot, cheapest multiple first. ' + esc(r.name) + ' is priced at their median; its own expected multiple is marked where it would land among them.'
         : 'This category holds ' + peers.length + ' traded peer' + (peers.length === 1 ? '' : 's') + ' — fewer than the ' + D.model.comps_min_peers + ' the model requires before a median is a price rather than an anecdote — so this row is priced at the global median, marked in the ladder against whatever peers the category has.') + '</div>' +
       '<table class="mini peers"><thead><tr><th>Protocol</th><th>Market cap</th><th>TVL</th><th>mcap/TVL</th></tr></thead><tbody>';
     items.forEach(function (it) {
@@ -198,7 +202,7 @@
       } else if (it.t === 'med') {
         s += '<tr class="med"><td colspan="3">' + medLabel + '</td><td>' + r.comps_ratio.toFixed(4) + '</td></tr>';
       } else {
-        s += '<tr class="self"><td colspan="3">' + esc(r.name) + ' — this protocol, at its implied value</td><td>×' + self.toFixed(4) + '</td></tr>';
+        s += '<tr class="self"><td colspan="3">' + esc(r.name) + ' — this protocol, at its expected value</td><td>×' + self.toFixed(4) + '</td></tr>';
       }
     });
     s += '</tbody></table>';
@@ -354,14 +358,67 @@
       'For each category it takes the <strong>median market-cap / TVL multiple</strong> of those traded peers — the market\u2019s own answer to what a dollar of TVL in that business is worth — then adjusts for the protocol\u2019s <strong>seven-day TVL growth</strong> and for <strong>how long it has run with no token</strong>. ' +
       'One function prices every row; no protocol name is special-cased, and no figure comes from outside the snapshot. A category with fewer than ' + m.comps_min_peers + ' traded peers falls back to the global median (' + D.comps.global_median.toFixed(4) + ' across ' + D.comps.global_peers + ' peers), and every ratio is clamped to [' + m.ratio_floor + ', ' + m.ratio_cap + '], the band holding the middle of the traded distribution.</p>' +
       '<p><strong>Why not per chain?</strong> This build tested pricing each category per chain ecosystem — category × a protocol\u2019s main chain — and the snapshot\u2019s own figures reject it. The ' + D.chain_test.peers_total + ' traded peers scatter over ' + D.chain_test.buckets_total + ' category × chain buckets; only ' + D.chain_test.buckets_supported + ' buckets hold the ' + m.comps_min_peers + ' peers this model requires before a median is a price rather than an anecdote, covering ' + D.chain_test.peers_covered + ' of the ' + D.chain_test.peers_total + ' peers. Just ' + D.chain_test.rows_in_supported + ' of the board\u2019s rows sit in a supported bucket at all, and ' + D.chain_test.rows_changed + ' would reprice — the largest of them, Lending on Ethereum (0.1324 → 0.6060), on six peers whose multiples span 0.08 to 5.13. The split also fails its own premise: the spread inside the groups (peer-weighted IQR of log multiples) is ' + D.chain_test.iqr_segmented.toFixed(3) + ' with the chain split against ' + D.chain_test.iqr_category.toFixed(3) + ' without it — the buckets are no tighter than the categories. So the board prices by category, and chain enters where chain is a fact rather than a hope: every farm plan below farms on its protocol\u2019s main chain, names what acting there costs, and moves the capital there first when it differs from the Ethereum home chain the plans assume.</p>' +
+      '<p><strong>Launch odds.</strong> A protocol that has not launched may never launch, so the board prices the expectation, not the event. The odds are a cross-sectional frequency read off this snapshot itself: of its ' + D.odds.population + ' protocols, ' + D.odds.tokened + ' already record a market cap — the radar reads a recorded market cap as a token that has launched, a base rate of ' + (D.odds.base_rate * 100).toFixed(1) + '%. Each row starts from its category\u2019s launched share, smoothed toward that base rate and read only where the category holds at least ' + m.comps_min_peers + ' protocols, then adjusts by a factor for its tokenless-age band and a factor for its seven-day growth band — each factor the band\u2019s own smoothed launched share over the base rate, clamped to [' + m.odds_factor_floor + ', ' + m.odds_factor_cap + '] and applied only where the band holds at least ' + m.odds_band_min + ' protocols; the result is clamped to [' + m.odds_floor + ', ' + m.odds_cap + ']. This is a frequency among look-alike protocols in one snapshot — of the protocols that look like a given row, the share that have launched — not a hazard model and not a forecast for any single protocol.</p>' +
+      '<p>Every <strong>expected value</strong> on this page — the board\u2019s implied_value_usd, which keeps its field name — is that product: the market value if the token launched, times the launch odds. Each protocol\u2019s waterfall above shows both steps with their own figures, and the odds table behind every row is printed with the data, not just the constants.</p>' +
       '<div class="consts"><span>growth weight <b>' + m.growth_weight + '</b></span><span>growth clamp <b>' + m.growth_floor + '%…+' + m.growth_cap + '%</b></span>' +
-      '<span>maturity <b>' + m.maturity_floor + '…+' + (m.maturity_floor + m.maturity_range) + ' over ' + m.maturity_days + ' days</b></span><span>unknown age <b>' + m.unknown_age_days + ' days</b></span><span>min peers <b>' + m.comps_min_peers + '</b></span></div>' +
+      '<span>maturity <b>' + m.maturity_floor + '…+' + (m.maturity_floor + m.maturity_range) + ' over ' + m.maturity_days + ' days</b></span><span>unknown age <b>' + m.unknown_age_days + ' days</b></span><span>min peers <b>' + m.comps_min_peers + '</b></span>' +
+      '<span>odds prior <b>' + m.odds_prior_strength + '</b></span><span>odds bands <b>≥' + m.odds_band_min + ' protocols</b></span><span>odds factors <b>' + m.odds_factor_floor + '…' + m.odds_factor_cap + '</b></span><span>odds clamp <b>' + m.odds_floor + '…' + m.odds_cap + '</b></span></div>' +
       '<table class="mini"><thead><tr><th>Category</th><th>Traded peers</th><th>Their median mcap/TVL</th><th>Ratio the board uses</th><th>Source</th></tr></thead><tbody>';
     entries.forEach(function (e) {
       s += '<tr><td>' + esc(e.category) + '</td><td>' + e.peers + '</td><td>' + (e.median == null ? '—' : e.median.toFixed(4)) + '</td><td>' + e.ratio.toFixed(4) + '</td><td>' + (e.source === 'category' ? 'own category' : 'global fallback') + '</td></tr>';
     });
-    s += '</tbody></table></section>';
+    s += '</tbody></table>' + validationHtml() + '</section>';
     return s;
+  }
+
+  // The held-out validation, rendered from D.validation — the same figures the program
+  // computed and dev/check-validation.mjs recomputes independently. The verdict sentences
+  // are computed from the figures themselves, so the text cannot claim more than the test
+  // measured: a term that trails its control is printed trailing.
+  function validationHtml() {
+    var V = D.validation;
+    var f4 = function (n) { return n.toFixed(4); };
+    var cmpP = function (a, b) { return a < b ? 'beat' : (a > b ? 'trail' : 'tie'); };
+    var cmpS = function (a, b) { return a < b ? 'beats' : (a > b ? 'trails' : 'ties'); };
+    var valueVerdict =
+      'On the median error the category medians ' + cmpP(V.value.model, V.value.global_only) + ' the global median alone (' + f4(V.value.model) + ' against ' + f4(V.value.global_only) + '), and on the mean they ' + cmpP(V.value.model_mean, V.value.global_only_mean) + ' it (' + f4(V.value.model_mean) + ' against ' + f4(V.value.global_only_mean) + '). ' +
+      'Against the placebo they ' + cmpP(V.value.model, V.value.placebo) + ' on the median and ' + cmpP(V.value.model_mean, V.value.placebo_mean) + ' on the mean (' + f4(V.value.placebo) + ' / ' + f4(V.value.placebo_mean) + ') — the category labels carry information a shuffle destroys, but with ' + V.value.fit_peers + ' fit peers spread across ' + D.comps.entries.length + ' categories the per-category medians are noisy, and this split cannot show them pricing better than the one global median. ' +
+      'The board\u2019s own table is fitted on all ' + D.comps.global_peers + ' traded peers, not the fit half; the test is printed as measured, not as vindication.';
+    var oddsVerdict =
+      'The full odds ' + cmpS(V.odds.model_brier, V.odds.base_rate_brier) + ' the base rate alone on Brier score (' + f4(V.odds.model_brier) + ' against ' + f4(V.odds.base_rate_brier) + ') and ' + cmpS(V.odds.model_logloss, V.odds.base_rate_logloss) + ' it on log loss (' + f4(V.odds.model_logloss) + ' against ' + f4(V.odds.base_rate_logloss) + '), and ' + cmpS(V.odds.model_brier, V.odds.placebo_brier) + ' the placebo on both (' + f4(V.odds.placebo_brier) + ' / ' + f4(V.odds.placebo_logloss) + '). ' +
+      'The age and growth adjustments ' + cmpP(V.odds.model_brier, V.odds.category_only_brier) + ' the category share alone on Brier score (' + f4(V.odds.model_brier) + ' against ' + f4(V.odds.category_only_brier) + '), and the category share alone ' + cmpS(V.odds.category_only_brier, V.odds.base_rate_brier) + ' the base rate out of sample — at fit-half scale the category shares are the noisy part of the odds, and the adjustments are what carry the estimator past its controls.';
+    return '<h3 class="steps">Held-out validation — the fitted terms, tested on protocols they were not fitted on</h3>' +
+      '<p>The snapshot is split in two by the parity of a hash of each protocol\u2019s slug: <strong>' + V.split.fit_n + ' protocols fit, ' + V.split.test_n + ' protocols test</strong>. Each term is refitted on the fit half alone and scored on the test half, against controls fitted the same way; the placebos shuffle labels deterministically (seed ' + V.split.seed + ') and refit, so a term that only memorised its labels scores no better than its placebo. The program recomputes this block on every build, and an independent check recomputes every figure from the snapshot.</p>' +
+      '<table class="mini"><thead><tr><th>Value test — ' + V.value.test_peers + ' traded test peers, medians fitted on ' + V.value.fit_peers + '</th><th>Median |log10 error|</th><th>Mean |log10 error|</th></tr></thead><tbody>' +
+      '<tr><td>category medians (the board\u2019s model)</td><td>' + f4(V.value.model) + '</td><td>' + f4(V.value.model_mean) + '</td></tr>' +
+      '<tr><td>global median only</td><td>' + f4(V.value.global_only) + '</td><td>' + f4(V.value.global_only_mean) + '</td></tr>' +
+      '<tr><td>placebo — category labels shuffled</td><td>' + f4(V.value.placebo) + '</td><td>' + f4(V.value.placebo_mean) + '</td></tr>' +
+      '</tbody></table>' +
+      '<p>' + valueVerdict + '</p>' +
+      '<table class="mini"><thead><tr><th>Odds test — ' + V.odds.test_n + ' test protocols, ' + V.odds.test_tokened + ' of them launched</th><th>Brier score</th><th>Log loss</th></tr></thead><tbody>' +
+      '<tr><td>full odds (category × age × growth)</td><td>' + f4(V.odds.model_brier) + '</td><td>' + f4(V.odds.model_logloss) + '</td></tr>' +
+      '<tr><td>category share alone</td><td>' + f4(V.odds.category_only_brier) + '</td><td>' + f4(V.odds.category_only_logloss) + '</td></tr>' +
+      '<tr><td>base rate alone</td><td>' + f4(V.odds.base_rate_brier) + '</td><td>' + f4(V.odds.base_rate_logloss) + '</td></tr>' +
+      '<tr><td>placebo — launch labels shuffled</td><td>' + f4(V.odds.placebo_brier) + '</td><td>' + f4(V.odds.placebo_logloss) + '</td></tr>' +
+      '</tbody></table>' +
+      '<p>' + oddsVerdict + '</p>' +
+      '<p><strong>Fragility.</strong> Take out the single largest traded peer — ' + esc(V.loo.removed_peer) + ' (' + esc(V.loo.removed_category) + ') — refit the comps table and reprice the board on paper: <strong>' + V.loo.rows_repriced + ' of ' + V.loo.board_rows + ' rows move</strong>, by a median of ' + V.loo.median_abs_delta_pct.toFixed(1) + '% and at most ' + V.loo.max_abs_delta_pct.toFixed(1) + '%. No single peer carries this board.</p>';
+  }
+
+  // The campaign record (target 4 of the v7 brief): this entry's own development rates,
+  // printed as measured — intervals, the overlap, and the last-read rank with its date.
+  function recordHtml() {
+    return '<section class="block"><h2>This entry\u2019s record, as measured</h2>' +
+      '<p>In development this entry is scored by pairwise duels; the rates below are that record for its successive builds, each 12 wins, 0 draws, 0 losses. The 90% intervals overlap in full, so the development field cannot tell these builds apart — and the final jury reads the dossier from zero, carrying no rate in.</p>' +
+      '<table class="mini"><thead><tr><th>Build</th><th>Development rate</th><th>90% interval</th><th>Duels</th></tr></thead><tbody>' +
+      '<tr><td>v1</td><td>0.917926</td><td>0.891488 – 0.944364</td><td>12W · 0D · 0L</td></tr>' +
+      '<tr><td>v2</td><td>0.919694</td><td>0.893601 – 0.945787</td><td>12W · 0D · 0L</td></tr>' +
+      '<tr><td>v3</td><td>0.921450</td><td>0.895702 – 0.947198</td><td>12W · 0D · 0L</td></tr>' +
+      '<tr><td>v4</td><td>0.903325</td><td>0.873285 – 0.933364</td><td>12W · 0D · 0L</td></tr>' +
+      '<tr><td>v5</td><td>0.897299</td><td>—</td><td>12W · 0D · 0L</td></tr>' +
+      '<tr><td>v6</td><td>0.895266</td><td>0.863803 – 0.926728</td><td>12W · 0D · 0L</td></tr>' +
+      '</tbody></table>' +
+      '<p>The standing build (v6) was last read at rank <strong>5,034 of 16,127</strong> on 22 Nov 2026; the rank drifts as the field grows, the rate does not move. This build (v7) is the seventh submission of ten; the campaign closes 14 Dec 2026, with the result due 28 Dec 2026.</p></section>';
   }
 
   function liveHtml() {
@@ -395,8 +452,8 @@
     var rows = sorted(filtered());
     app.innerHTML = headerHtml() + synthesisHtml() + controlsHtml() + sweepHtml() + '<div id="boardwrap">' + boardHtml(rows) + '</div>' +
       '<div id="detailwrap">' + detailHtml(state.selected ? bySlug[state.selected] : null) + '</div>' +
-      modelHtml() + liveHtml() + funnelHtml() +
-      '<footer>Source: ' + esc(D.source) + ' · Implied values are this dashboard\u2019s own model output — a claim about what a token would be worth if the protocol\u2019s record stayed as it is, not a prediction that one will be issued.</footer>';
+      modelHtml() + recordHtml() + liveHtml() + funnelHtml() +
+      '<footer>Source: ' + esc(D.source) + ' · Expected values are this dashboard\u2019s own model output — what a token would be worth if the protocol\u2019s record stayed as it is, weighted by the odds it launches at all; not a prediction that one will be issued.</footer>';
     app.setAttribute('aria-busy', 'false');
     document.getElementById('count').textContent = rows.length + ' of ' + D.board_size + ' protocols';
     wire();

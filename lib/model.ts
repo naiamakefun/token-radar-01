@@ -16,7 +16,15 @@
 //                 age counted from listed_at to the snapshot's as_of; an unlisted date counts as
 //                 UNKNOWN_AGE_DAYS. A protocol that has run for years with no token has proved it
 //                 can hold value; a week-old one has not, so the range runs 0.6 to 1.0 over 3 years.
-//   implied     = max(1, round(tvl_usd x ratio x growth_multiplier x maturity_multiplier))
+//   market      = tvl_usd x ratio x growth_multiplier x maturity_multiplier: the value if the
+//                 token launched on this record.
+//   odds        = the launch odds below: the snapshot's own cross-sectional frequency of a
+//                 recorded market cap among protocols with this row's record, clamped to
+//                 [ODDS_FLOOR, ODDS_CAP].
+//   implied     = max(1, round(market x odds)): an EXPECTED value — the market value if the
+//                 token launched, times the odds that it does. board.json keeps the field name
+//                 implied_value_usd; the dashboard labels it expected value and shows both
+//                 factors of every row.
 //
 // One function scores every row: no protocol name is ever special-cased, no figure comes from
 // outside the snapshot, and every factor of every row is written into board.json and data.js so
@@ -54,6 +62,34 @@
 // dashboard shows the test and its numbers as part of the model's justification: chain is not a
 // pricing axis on this snapshot's figures. Where chain IS a fact — where a protocol operates,
 // what an action there costs, how capital gets there — the farm plans below are built on it.
+//
+// THE LAUNCH ODDS (v7). A protocol that has not launched may never launch, so the board prices
+// the expectation, not the event. The odds are a cross-sectional frequency read off the
+// snapshot itself: of its 758 protocols, 144 already record a market cap — the radar reads a
+// recorded market cap as a token that has launched, so the base rate is 19.0%. Each row starts
+// from its category's own launched share, smoothed toward the base rate (prior strength
+// ODDS_PRIOR_STRENGTH) and read only when the category holds at least COMPS_MIN_PEERS
+// protocols — the same minimum-evidence line the comps table applies — then adjusts by two
+// factors: one for the row's tokenless-age band, one for its seven-day growth band. Each
+// factor is the band's own smoothed launched share over the base rate, clamped to
+// [ODDS_FACTOR_FLOOR, ODDS_FACTOR_CAP], and applied only when the band holds at least
+// ODDS_BAND_MIN protocols. This is a frequency among look-alike protocols in one snapshot,
+// not a hazard model and not a forecast for any single protocol: it says what share of
+// protocols with this record have launched, nothing more.
+//
+// THE HELD-OUT VALIDATION (v7). The model tests its fitted terms on protocols they were not
+// fitted on, every build, and carries the result in the data (validationOf below, printed on
+// the dashboard). The snapshot is split in two by the parity of a hash of each slug. The value
+// test fits the category medians on the fit half's traded peers only and predicts the test
+// half's traded peers, against two controls: the global median alone, and a placebo whose
+// category labels are shuffled. The odds test fits the odds table on the fit half only and
+// scores the test half (Brier score and log loss), against the base rate alone, the category
+// share alone, and a placebo whose launch labels are shuffled. The shuffles run on a seeded
+// PRNG (VALIDATION_SEED), so every build shuffles the same way. A fragility readout completes
+// the block: the single largest traded peer is removed, the comps table refitted, and the
+// board repriced on paper — how many rows move, and by how much. The dashboard prints the
+// figures either way, including where a term trails its control: the test is evidence the
+// reader weighs, not a verdict the program edits.
 //
 // THE FARM PLANS (v2). Every plan farms on the protocol's main chain — the first chain in its
 // record, where its deployment and TVL sit — and says why, with that chain's fee class as the
@@ -106,6 +142,12 @@ export interface ModelConstants {
   maturity_range: number;
   maturity_days: number;
   unknown_age_days: number;
+  odds_floor: number;
+  odds_cap: number;
+  odds_prior_strength: number;
+  odds_band_min: number;
+  odds_factor_floor: number;
+  odds_factor_cap: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -119,10 +161,19 @@ export const MODEL: ModelConstants = {
   maturity_range: 0.4,
   maturity_days: 1095,
   unknown_age_days: 365,
+  odds_floor: 0.02,
+  odds_cap: 0.95,
+  odds_prior_strength: 8,
+  odds_band_min: 12,
+  odds_factor_floor: 0.5,
+  odds_factor_cap: 2,
 };
 
 /** The model's version label: the dashboard names it and the board's rows carry its factors. */
-export const MODEL_VERSION = 'comps-2';
+export const MODEL_VERSION = 'expected-1';
+
+/** The seed the validation's placebo shuffles run on: a declared constant, so every build shuffles the same way. */
+export const VALIDATION_SEED = 2654435769;
 
 /** The home chain every farm plan assumes the reader's wallet starts on. */
 export const HOME_CHAIN = 'Ethereum';
@@ -155,6 +206,77 @@ export interface CompsPeer {
   mcap_tvl: number;
 }
 
+/** One category's launch record: how many of its protocols the snapshot records a market cap for, and the share the odds read from it. */
+export interface OddsCategoryEntry {
+  category: string;
+  protocols: number;
+  tokened: number;
+  share: number;
+  source: 'category' | 'global';
+}
+
+/** One band of one odds adjustment axis: its own launched share, and the factor that share applies against the base rate. */
+export interface OddsBand {
+  band: string;
+  protocols: number;
+  tokened: number;
+  share: number;
+  factor: number;
+}
+
+/**
+ * The launch-odds table: the snapshot's cross-sectional launch frequencies. A protocol counts
+ * as launched when the snapshot records a market cap for it. Every share is smoothed toward
+ * the base rate with the declared prior strength; a category's share is read only when the
+ * category holds at least COMPS_MIN_PEERS protocols, and a band's factor only when the band
+ * holds at least ODDS_BAND_MIN.
+ */
+export interface OddsTable {
+  population: number;
+  tokened: number;
+  base_rate: number;
+  categories: OddsCategoryEntry[];
+  age_bands: OddsBand[];
+  growth_bands: OddsBand[];
+}
+
+/** One protocol's launch odds and every piece they were built from, for the detail waterfall. */
+export interface LaunchOdds {
+  odds: number;
+  category_share: number;
+  category_protocols: number;
+  category_tokened: number;
+  category_source: 'category' | 'global';
+  age_band: string;
+  age_factor: number;
+  growth_band: string;
+  growth_factor: number;
+}
+
+/**
+ * The held-out validation, computed from the snapshot on every build: the fitted terms tested
+ * on the half of the snapshot they were not fitted on, against their controls, plus the
+ * leave-one-out fragility readout. Carried in the data so the dashboard prints the test beside
+ * the model it justifies; dev/check-validation.mjs recomputes each figure independently.
+ */
+export interface ValidationReport {
+  split: { method: string; seed: number; fit_n: number; test_n: number };
+  value: { fit_peers: number; test_peers: number; model: number; global_only: number; placebo: number; model_mean: number; global_only_mean: number; placebo_mean: number };
+  odds: {
+    test_n: number;
+    test_tokened: number;
+    model_brier: number;
+    category_only_brier: number;
+    base_rate_brier: number;
+    placebo_brier: number;
+    model_logloss: number;
+    category_only_logloss: number;
+    base_rate_logloss: number;
+    placebo_logloss: number;
+  };
+  loo: { removed_peer: string; removed_category: string; rows_repriced: number; board_rows: number; median_abs_delta_pct: number; max_abs_delta_pct: number };
+}
+
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
   text: string;
@@ -178,6 +300,7 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  market_value_usd: number;
   model: {
     comps_ratio: number;
     comps_peers: number;
@@ -186,6 +309,15 @@ export interface BoardRow {
     growth_multiplier: number;
     maturity_multiplier: number;
     age_days: number | null;
+    launch_odds: number;
+    odds_category_share: number;
+    odds_category_tokened: number;
+    odds_category_protocols: number;
+    odds_category_source: 'category' | 'global';
+    odds_age_band: string;
+    odds_age_factor: number;
+    odds_growth_band: string;
+    odds_growth_factor: number;
   };
   farm_steps: string[];
 }
@@ -202,11 +334,21 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  market_value_usd: number;
   comps_ratio: number;
   comps_peers: number;
   comps_source: 'category' | 'global';
   growth_multiplier: number;
   maturity_multiplier: number;
+  launch_odds: number;
+  odds_category_share: number;
+  odds_category_tokened: number;
+  odds_category_protocols: number;
+  odds_category_source: 'category' | 'global';
+  odds_age_band: string;
+  odds_age_factor: number;
+  odds_growth_band: string;
+  odds_growth_factor: number;
   watchlist: boolean;
   farm_steps: string[];
 }
@@ -300,6 +442,8 @@ export interface RadarData {
   live_size: number;
   funnel: Funnel;
   comps: CompsTable;
+  odds: OddsTable;
+  validation: ValidationReport;
   chain_test: ChainCompsTest;
   synthesis: BoardSynthesis;
   peers: Record<string, CompsPeer[]>;
@@ -389,9 +533,23 @@ export function isRankable(p: SnapshotProtocol): boolean {
  * below that, one company's multiple is an anecdote, so the category falls back to the global
  * median — and every ratio is clamped to the declared band before it prices anything.
  */
+/** Whether a protocol belongs to the comps: the market has priced it — a recorded market cap above zero and a TVL to divide by. */
+export function isComp(p: SnapshotProtocol): boolean {
+  return !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0;
+}
+
 export function compsTable(snapshot: Snapshot, model: ModelConstants = MODEL): CompsTable {
+  return compsTableFor(snapshot.protocols, model);
+}
+
+/**
+ * The comps table over an arbitrary protocol list: the same construction compsTable applies
+ * to the whole snapshot, exposed so the held-out validation can fit the table on one half of
+ * the snapshot (and on perturbed copies of it) without touching the board's own table.
+ */
+export function compsTableFor(protocols: SnapshotProtocol[], model: ModelConstants = MODEL): CompsTable {
   const clampRatio = (r: number): number => Math.min(model.ratio_cap, Math.max(model.ratio_floor, r));
-  const comps = snapshot.protocols.filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const comps = protocols.filter(isComp);
   const globalMedian = comps.length > 0 ? median(comps.map((p) => p.mcap_usd! / p.tvl_usd)) : 0;
   const byCategory = new Map<string, number[]>();
   for (const p of comps) {
@@ -401,7 +559,7 @@ export function compsTable(snapshot: Snapshot, model: ModelConstants = MODEL): C
     byCategory.set(key, list);
   }
   const categories = new Set<string>();
-  for (const p of snapshot.protocols) categories.add(p.category ?? '(uncategorised)');
+  for (const p of protocols) categories.add(p.category ?? '(uncategorised)');
   const entries: CompsEntry[] = [...categories].sort().map((category) => {
     const ratios = byCategory.get(category) ?? [];
     const med = ratios.length > 0 ? median(ratios) : null;
@@ -443,6 +601,281 @@ export function compsPeers(snapshot: Snapshot): Record<string, CompsPeer[]> {
 function ratioOf(table: CompsTable, category: string | null): CompsEntry {
   const key = category ?? '(uncategorised)';
   return table.entries.find((e) => e.category === key) ?? { category: key, peers: 0, median: null, ratio: table.global_ratio, source: 'global' };
+}
+
+/** The tokenless-age band a row's odds read: the same age line the maturity factor climbs, cut into named bands. */
+export function ageBandOf(age: number | null): string {
+  if (age === null) return 'unrecorded';
+  if (age < 90) return 'under 90 days';
+  if (age < 365) return '90 days to a year';
+  if (age < 730) return 'one to two years';
+  if (age < 1095) return 'two to three years';
+  return 'over three years';
+}
+
+const AGE_BANDS = ['under 90 days', '90 days to a year', 'one to two years', 'two to three years', 'over three years', 'unrecorded'];
+
+/** The growth band a row's odds read: the momentum states the record step names, from the raw 7-day change. */
+export function growthBandOf(change: number | null): string {
+  if (change === null) return 'unreported';
+  if (change > 50) return 'surging';
+  if (change >= 20) return 'climbing fast';
+  if (change > 5) return 'rising';
+  if (change >= -5) return 'flat';
+  if (change >= -20) return 'cooling';
+  return 'falling';
+}
+
+const GROWTH_BANDS = ['surging', 'climbing fast', 'rising', 'flat', 'cooling', 'falling', 'unreported'];
+
+/** Whether the snapshot records a market cap for a protocol: the radar's launch marker. */
+const hasLaunched = (p: SnapshotProtocol): boolean => p.mcap_usd !== null;
+
+/** A launch share with the prior applied: the count pulled toward the base rate by the declared strength. */
+function smoothedShare(tokened: number, n: number, base: number, strength: number): number {
+  return (tokened + strength * base) / (n + strength);
+}
+
+/**
+ * The launch-odds table over an arbitrary protocol list: the same construction the board's
+ * table applies to the whole snapshot, exposed so the held-out validation can fit the table
+ * on one half of the snapshot (and on a label-shuffled copy of it) without touching the
+ * board's own table. Shares are stored rounded to 4 decimals, factors rounded to 4 decimals,
+ * and launchOdds multiplies the stored values, so the figures the dashboard prints are the
+ * figures that priced the board.
+ */
+export function oddsTableFrom(protocols: SnapshotProtocol[], asOf: string, model: ModelConstants = MODEL): OddsTable {
+  const population = protocols.length;
+  const tokened = protocols.filter(hasLaunched).length;
+  const base = population > 0 ? tokened / population : 0;
+  const catMap = new Map<string, { n: number; t: number }>();
+  const ageMap = new Map<string, { n: number; t: number }>();
+  const growthMap = new Map<string, { n: number; t: number }>();
+  const bump = (m: Map<string, { n: number; t: number }>, k: string, y: number): void => {
+    const e = m.get(k) ?? { n: 0, t: 0 };
+    e.n++;
+    e.t += y;
+    m.set(k, e);
+  };
+  for (const p of protocols) {
+    const y = hasLaunched(p) ? 1 : 0;
+    bump(catMap, p.category ?? '(uncategorised)', y);
+    bump(ageMap, ageBandOf(ageDays(asOf, p.listed_at)), y);
+    bump(growthMap, growthBandOf(p.change_7d), y);
+  }
+  const categories: OddsCategoryEntry[] = [...catMap.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([category, e]) => {
+      const useOwn = e.n >= model.comps_min_peers;
+      return {
+        category,
+        protocols: e.n,
+        tokened: e.t,
+        share: round4(useOwn ? smoothedShare(e.t, e.n, base, model.odds_prior_strength) : base),
+        source: useOwn ? 'category' : 'global',
+      };
+    });
+  const bands = (order: string[], m: Map<string, { n: number; t: number }>): OddsBand[] =>
+    order.map((band) => {
+      const e = m.get(band) ?? { n: 0, t: 0 };
+      const share = e.n > 0 ? smoothedShare(e.t, e.n, base, model.odds_prior_strength) : base;
+      const factor =
+        e.n >= model.odds_band_min && base > 0
+          ? Math.min(model.odds_factor_cap, Math.max(model.odds_factor_floor, share / base))
+          : 1;
+      return { band, protocols: e.n, tokened: e.t, share: round4(share), factor: round4(factor) };
+    });
+  return {
+    population,
+    tokened,
+    base_rate: round4(base),
+    categories,
+    age_bands: bands(AGE_BANDS, ageMap),
+    growth_bands: bands(GROWTH_BANDS, growthMap),
+  };
+}
+
+/** One protocol's launch odds from a fitted table: category share, adjusted by its age band's factor and its growth band's factor, clamped to the declared band. */
+export function launchOdds(p: SnapshotProtocol, asOf: string, table: OddsTable, model: ModelConstants = MODEL): LaunchOdds {
+  const key = p.category ?? '(uncategorised)';
+  const cat: OddsCategoryEntry =
+    table.categories.find((e) => e.category === key) ??
+    { category: key, protocols: 0, tokened: 0, share: table.base_rate, source: 'global' };
+  const ageBand = ageBandOf(ageDays(asOf, p.listed_at));
+  const growthBand = growthBandOf(p.change_7d);
+  const age = table.age_bands.find((b) => b.band === ageBand) ?? { band: ageBand, protocols: 0, tokened: 0, share: table.base_rate, factor: 1 };
+  const growth = table.growth_bands.find((b) => b.band === growthBand) ?? { band: growthBand, protocols: 0, tokened: 0, share: table.base_rate, factor: 1 };
+  const odds = round4(Math.min(model.odds_cap, Math.max(model.odds_floor, cat.share * age.factor * growth.factor)));
+  return {
+    odds,
+    category_share: cat.share,
+    category_protocols: cat.protocols,
+    category_tokened: cat.tokened,
+    category_source: cat.source,
+    age_band: ageBand,
+    age_factor: age.factor,
+    growth_band: growthBand,
+    growth_factor: growth.factor,
+  };
+}
+
+/** FNV-1a over the slug: the validation split's deterministic key. Parity 0 fits, parity 1 tests. */
+function slugHash(slug: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < slug.length; i++) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/** mulberry32: a tiny deterministic PRNG, seeded from a declared constant, for the validation's placebo shuffles. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** A Fisher-Yates shuffle on a copy, driven by the given PRNG stream (from the end of the list down). */
+function shuffled<T>(items: T[], rand: () => number): T[] {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const t = a[i]!;
+    a[i] = a[j]!;
+    a[j] = t;
+  }
+  return a;
+}
+
+/** Every pricing factor of one protocol against a given comps table, before the launch odds are applied. */
+function valueFactors(
+  protocol: SnapshotProtocol,
+  asOf: string,
+  table: CompsTable,
+  model: ModelConstants,
+): { comps: CompsEntry; growthPct: number; growthMult: number; maturityMult: number; age: number | null; marketRaw: number } {
+  const comps = ratioOf(table, protocol.category);
+  const age = ageDays(asOf, protocol.listed_at);
+  const rawGrowth = finite(protocol.change_7d, 0);
+  const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
+  const growthMult = 1 + (growthPct / 100) * model.growth_weight;
+  const ageForModel = age ?? model.unknown_age_days;
+  const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
+  return { comps, growthPct, growthMult, maturityMult, age, marketRaw: protocol.tvl_usd * comps.ratio * growthMult * maturityMult };
+}
+
+/**
+ * THE HELD-OUT VALIDATION, computed on every build. The snapshot is split by slug-hash parity;
+ * the value model and the odds table are refitted on the fit half alone and scored on the test
+ * half, against their controls; the fragility readout then removes the largest traded peer
+ * from the full snapshot's comps, refits the table, and measures what the board's rows would
+ * move by (the delta of a row is the delta of its comps ratio, the one factor the removal can
+ * touch — every other factor of the row is its own). Nothing here touches the board: this is
+ * the board's model, examined.
+ */
+export function validationOf(snapshot: Snapshot, board: BoardRow[], model: ModelConstants = MODEL): ValidationReport {
+  const asOf = snapshot.as_of;
+  const fit = snapshot.protocols.filter((p) => slugHash(p.slug) % 2 === 0);
+  const test = snapshot.protocols.filter((p) => slugHash(p.slug) % 2 === 1);
+
+  // The value test: fit the comps table on the fit half's peers, predict the test half's peers.
+  const fitTable = compsTableFor(fit, model);
+  const testComps = test.filter(isComp);
+  const absLogErrs = (table: CompsTable): number[] =>
+    testComps.map((p) => Math.abs(Math.log10(Math.max(1, Math.round(valueFactors(p, asOf, table, model).marketRaw)) / p.mcap_usd!)));
+  const medAbsLogErr = (table: CompsTable): number => round4(median(absLogErrs(table)));
+  const meanAbsLogErr = (table: CompsTable): number => {
+    const errs = absLogErrs(table);
+    return round4(errs.reduce((s, e) => s + e, 0) / errs.length);
+  };
+  const globalOnlyTable: CompsTable = { global_peers: fitTable.global_peers, global_median: fitTable.global_median, global_ratio: fitTable.global_ratio, entries: [] };
+  const fitComps = fit.filter(isComp);
+  const shuffledCats = shuffled(fitComps.map((p) => p.category), mulberry32(VALIDATION_SEED));
+  const placeboTable = compsTableFor(fitComps.map((p, i) => ({ ...p, category: shuffledCats[i]! })), model);
+
+  // The odds test: fit the odds table on the fit half, score the test half.
+  const fitOdds = oddsTableFrom(fit, asOf, model);
+  const score = (predict: (p: SnapshotProtocol) => number): { brier: number; logloss: number } => {
+    let b = 0;
+    let l = 0;
+    for (const p of test) {
+      const y = hasLaunched(p) ? 1 : 0;
+      const q = predict(p);
+      b += (q - y) * (q - y);
+      l += -(y * Math.log(q) + (1 - y) * Math.log(1 - q));
+    }
+    return { brier: round4(b / test.length), logloss: round4(l / test.length) };
+  };
+  const full = score((p) => launchOdds(p, asOf, fitOdds, model).odds);
+  const catOnly = score((p) => {
+    const o = launchOdds(p, asOf, fitOdds, model);
+    return Math.min(model.odds_cap, Math.max(model.odds_floor, o.category_share));
+  });
+  const baseOnly = score(() => fitOdds.base_rate);
+  const shuffledLabels = shuffled(fit.map(hasLaunched), mulberry32(VALIDATION_SEED));
+  const placeboOdds = oddsTableFrom(
+    fit.map((p, i) => ({ ...p, mcap_usd: shuffledLabels[i] ? (p.mcap_usd ?? 1) : null })),
+    asOf,
+    model,
+  );
+  const placebo = score((p) => launchOdds(p, asOf, placeboOdds, model).odds);
+
+  // The fragility readout: the largest traded peer out, the table refitted, the board repriced on paper.
+  const comps = snapshot.protocols.filter(isComp);
+  const biggest = [...comps].sort((a, b) => b.mcap_usd! - a.mcap_usd! || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))[0]!;
+  const reduced = snapshot.protocols.map((p) => (p.slug === biggest.slug ? { ...p, mcap_usd: null } : p));
+  const looTable = compsTableFor(reduced, model);
+  const deltas: number[] = [];
+  let repriced = 0;
+  for (const row of board) {
+    const loo = ratioOf(looTable, row.category);
+    deltas.push(row.model.comps_ratio > 0 ? (Math.abs(loo.ratio - row.model.comps_ratio) / row.model.comps_ratio) * 100 : 0);
+    if (loo.ratio !== row.model.comps_ratio) repriced++;
+  }
+
+  return {
+    split: {
+      method: 'the snapshot split in two by the parity of an FNV-1a hash of each protocol\u2019s slug; the placebo shuffles run on a mulberry32 stream seeded with the declared constant',
+      seed: VALIDATION_SEED,
+      fit_n: fit.length,
+      test_n: test.length,
+    },
+    value: {
+      fit_peers: fitComps.length,
+      test_peers: testComps.length,
+      model: medAbsLogErr(fitTable),
+      global_only: medAbsLogErr(globalOnlyTable),
+      placebo: medAbsLogErr(placeboTable),
+      model_mean: meanAbsLogErr(fitTable),
+      global_only_mean: meanAbsLogErr(globalOnlyTable),
+      placebo_mean: meanAbsLogErr(placeboTable),
+    },
+    odds: {
+      test_n: test.length,
+      test_tokened: test.filter(hasLaunched).length,
+      model_brier: full.brier,
+      category_only_brier: catOnly.brier,
+      base_rate_brier: baseOnly.brier,
+      placebo_brier: placebo.brier,
+      model_logloss: full.logloss,
+      category_only_logloss: catOnly.logloss,
+      base_rate_logloss: baseOnly.logloss,
+      placebo_logloss: placebo.logloss,
+    },
+    loo: {
+      removed_peer: biggest.name,
+      removed_category: biggest.category ?? '(uncategorised)',
+      rows_repriced: repriced,
+      board_rows: board.length,
+      median_abs_delta_pct: round1(median(deltas)),
+      max_abs_delta_pct: round1(Math.max(...deltas)),
+    },
+  };
 }
 
 /** A protocol's primary chain: the first chain in its record, where its deployment and TVL sit. */
@@ -607,27 +1040,32 @@ export function boardSynthesis(board: BoardRow[], watchlist: Set<string>): Board
   };
 }
 
-/** Every factor of one protocol's implied value, and the value itself. */
+/** Every factor of one protocol's price: the market value if it launched, its launch odds, and the expected value the board ranks by. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   table: CompsTable,
+  oddsTable: OddsTable,
   model: ModelConstants = MODEL,
-): { implied: number; comps: CompsEntry; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
-  const comps = ratioOf(table, protocol.category);
-  const age = ageDays(asOf, protocol.listed_at);
-  const rawGrowth = finite(protocol.change_7d, 0);
-  const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
-  const growthMult = 1 + (growthPct / 100) * model.growth_weight;
-  const ageForModel = age ?? model.unknown_age_days;
-  const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-  const implied = Math.max(1, Math.round(protocol.tvl_usd * comps.ratio * growthMult * maturityMult));
-  return { implied, comps, growthPct, growthMult, maturityMult, age };
+): { implied: number; marketValue: number; comps: CompsEntry; growthPct: number; growthMult: number; maturityMult: number; age: number | null; odds: LaunchOdds } {
+  const f = valueFactors(protocol, asOf, table, model);
+  const odds = launchOdds(protocol, asOf, oddsTable, model);
+  return {
+    implied: Math.max(1, Math.round(f.marketRaw * odds.odds)),
+    marketValue: Math.max(1, Math.round(f.marketRaw)),
+    comps: f.comps,
+    growthPct: f.growthPct,
+    growthMult: f.growthMult,
+    maturityMult: f.maturityMult,
+    age: f.age,
+    odds,
+  };
 }
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const table = compsTable(snapshot, model);
+  const oddsTable = oddsTableFrom(snapshot.protocols, snapshot.as_of, model);
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
   // The watchlist is the floor: every slug, ranked whatever the screens say (by the house's own
@@ -641,7 +1079,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   for (const p of snapshot.protocols) {
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
-  const scored = [...chosen.values()].map((p) => ({ p, ...impliedValue(p, snapshot.as_of, table, model) }));
+  const scored = [...chosen.values()].map((p) => ({ p, ...impliedValue(p, snapshot.as_of, table, oddsTable, model) }));
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
     rank: i + 1,
@@ -658,6 +1096,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token',
     age_days: s.age,
     implied_value_usd: s.implied,
+    market_value_usd: s.marketValue,
     model: {
       comps_ratio: s.comps.ratio,
       comps_peers: s.comps.peers,
@@ -666,6 +1105,15 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
       age_days: s.age,
+      launch_odds: s.odds.odds,
+      odds_category_share: s.odds.category_share,
+      odds_category_tokened: s.odds.category_tokened,
+      odds_category_protocols: s.odds.category_protocols,
+      odds_category_source: s.odds.category_source,
+      odds_age_band: s.odds.age_band,
+      odds_age_factor: s.odds.age_factor,
+      odds_growth_band: s.odds.growth_band,
+      odds_growth_factor: s.odds.growth_factor,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
   }));
@@ -985,11 +1433,21 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
+    market_value_usd: row.market_value_usd,
     comps_ratio: row.model.comps_ratio,
     comps_peers: row.model.comps_peers,
     comps_source: row.model.comps_source,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    launch_odds: row.model.launch_odds,
+    odds_category_share: row.model.odds_category_share,
+    odds_category_tokened: row.model.odds_category_tokened,
+    odds_category_protocols: row.model.odds_category_protocols,
+    odds_category_source: row.model.odds_category_source,
+    odds_age_band: row.model.odds_age_band,
+    odds_age_factor: row.model.odds_age_factor,
+    odds_growth_band: row.model.odds_growth_band,
+    odds_growth_factor: row.model.odds_growth_factor,
     watchlist: watchlist.has(row.slug),
     farm_steps: row.farm_steps,
   };
@@ -1020,6 +1478,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     funnel,
     comps: compsTable(snapshot, model),
+    odds: oddsTableFrom(snapshot.protocols, snapshot.as_of, model),
+    validation: validationOf(snapshot, board, model),
     chain_test: chainCompsTest(snapshot, board, model),
     synthesis: boardSynthesis(board, watchlist),
     peers: compsPeers(snapshot),
