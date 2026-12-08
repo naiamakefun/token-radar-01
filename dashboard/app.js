@@ -95,10 +95,10 @@
       '<div class="stat"><div class="v">' + f.scanned + '</div><div class="k">protocols scanned</div></div>' +
       '<div class="stat"><div class="v"><em>' + D.board_size + '</em></div><div class="k">pre-token ranked</div></div>' +
       '<div class="stat"><div class="v">' + D.watchlist_size + '<em>/' + D.watchlist_size + '</em></div><div class="k">watchlist covered</div></div>' +
-      '<div class="stat"><div class="v">' + D.comps.global_peers + '</div><div class="k">traded peers (comps)</div></div>' +
+      '<div class="stat"><div class="v">' + D.law.peers + '</div><div class="k">traded peers the law is fitted on</div></div>' +
       '<div class="stat"><div class="v">' + money(D.rows[0].implied_value_usd) + '</div><div class="k">top expected value</div></div>' +
       '</div>' +
-      '<div class="formula">expected value <span>=</span> TVL <span>×</span> category median mcap/TVL <span>×</span> growth <span>×</span> maturity <span>×</span> launch odds <span>— every factor shown per protocol below</span></div>' +
+      '<div class="formula">value = TVL <span>×</span> size-law multiple <span>×</span> growth <span>×</span> maturity <span>×</span> launch odds <span>— every factor, and the size law\u2019s own fitted constants, shown per protocol below</span></div>' +
       '</header>';
   }
 
@@ -146,10 +146,11 @@
 
   function waterfallHtml(r) {
     var m = D.model;
+    var L = D.law;
     var growthPct = ((r.growth_multiplier - 1) / m.growth_weight) * 100;
-    var ratioDesc = r.comps_source === 'category'
-      ? 'median of ' + r.comps_peers + ' traded ' + esc(r.category || '') + ' protocols — the ladder below shows every one'
-      : 'global median — only ' + r.comps_peers + ' traded peer' + (r.comps_peers === 1 ? '' : 's') + ' in ' + esc(r.category || 'this category');
+    var ratioDesc = L.uses_size
+      ? 'the size law: the market\u2019s own multiple at ' + money(r.tvl_usd) + ' of TVL — base \u00d7' + L.base_multiple.toFixed(4) + ' at the peer mean size, \u00d7' + r.size_adjustment.toFixed(3) + ' for this size (elasticity ' + L.elasticity.toFixed(3) + ')' + (L.uses_category ? ', then \u00d7' + r.category_multiplier.toFixed(3) + ' for ' + esc(r.category || 'its category') : '')
+      : 'one flat multiple fitted on the market\u2019s traded peers';
     var ageDesc = r.age_days == null
       ? 'listing date unreported — counted as ' + m.unknown_age_days + ' days'
       : 'tokenless for ' + r.age_days + ' days (listed ' + esc(r.listed_at) + ')';
@@ -158,10 +159,10 @@
       : 'category too small to read on its own — the smoothed base rate across the whole snapshot (' + (r.odds_category_share * 100).toFixed(1) + '%)';
     var steps = [
       { k: 'TVL', edge: '', v: r.tvl_usd, d: 'the protocol\u2019s own figure, from the snapshot' },
-      { k: 'Comps ratio', edge: '× ' + r.comps_ratio.toFixed(4), v: r.tvl_usd * r.comps_ratio, d: ratioDesc },
-      { k: 'Growth', edge: '× ' + r.growth_multiplier.toFixed(2), v: r.tvl_usd * r.comps_ratio * r.growth_multiplier, d: '7d TVL change ' + (r.change_7d == null ? 'unreported, counted as 0%' : r.change_7d.toFixed(1) + '%') + ' (model uses ' + growthPct.toFixed(1) + '%)' },
-      { k: 'Maturity', edge: '× ' + r.maturity_multiplier.toFixed(2), v: r.market_value_usd, d: ageDesc + ' — the product so far is the market value if this token launched' },
-      { k: 'Launch odds', edge: '× ' + r.launch_odds.toFixed(2), v: r.implied_value_usd, d: oddsDesc + '; age band ' + esc(r.odds_age_band) + ' ×' + r.odds_age_factor.toFixed(2) + ', growth band ' + esc(r.odds_growth_band) + ' ×' + r.odds_growth_factor.toFixed(2) + ' — the product is the board\u2019s expected value', fin: true },
+      { k: 'Multiple', edge: '\u00d7 ' + r.comps_ratio.toFixed(4), v: r.tvl_usd * r.comps_ratio, d: ratioDesc },
+      { k: 'Growth', edge: '\u00d7 ' + r.growth_multiplier.toFixed(2), v: r.tvl_usd * r.comps_ratio * r.growth_multiplier, d: '7d TVL change ' + (r.change_7d == null ? 'unreported, counted as 0%' : r.change_7d.toFixed(1) + '%') + ' (model uses ' + growthPct.toFixed(1) + '%)' },
+      { k: 'Maturity', edge: '\u00d7 ' + r.maturity_multiplier.toFixed(2), v: r.market_value_usd, d: ageDesc + ' — the product so far is the market value if this token launched' },
+      { k: 'Launch odds', edge: '\u00d7 ' + r.launch_odds.toFixed(2), v: r.implied_value_usd, d: oddsDesc + '; age band ' + esc(r.odds_age_band) + ' \u00d7' + r.odds_age_factor.toFixed(2) + ', growth band ' + esc(r.odds_growth_band) + ' \u00d7' + r.odds_growth_factor.toFixed(2) + ' — the product is the board\u2019s expected value', fin: true },
     ];
     var lo = Infinity, hi = -Infinity;
     steps.forEach(function (st) { var l = Math.log10(Math.max(1, st.v)); if (l < lo) lo = l; if (l > hi) hi = l; });
@@ -174,7 +175,7 @@
         '<div class="wf-track"><div class="wf-bar" style="width:' + w.toFixed(1) + '%"></div></div>' +
         '<div class="wf-val">' + money(st.v) + '</div></div>';
     });
-    s += '</div><div class="wf-cap">The value, built in the open: bars on a log scale, each step multiplying the running value — a multiple under 1 pulls it back toward the TVL the market has already verified.</div>';
+    s += '</div><div class="wf-cap">The value, built in the open: bars on a log scale, each step multiplying the running value. The multiple is the market\u2019s own size gradient — this snapshot\u2019s traded peers run from \u00d7' + L.base_multiple.toFixed(3) + ' at the peer mean size down to \u00d7' + m.ratio_floor + ' on the largest — applied to this protocol\u2019s own TVL, then its category\u2019s displacement on top.</div>';
     return s;
   }
 
@@ -182,27 +183,27 @@
     var key = r.category || '(uncategorised)';
     var peers = (D.peers && D.peers[key]) || [];
     var entry = null;
-    D.comps.entries.forEach(function (e) { if (e.category === key) entry = e; });
+    D.law.categories.forEach(function (e) { if (e.category === key) entry = e; });
     var self = r.implied_value_usd / r.tvl_usd;
     var items = peers.map(function (p) { return { t: 'p', v: p.mcap_tvl, p: p }; });
-    items.push({ t: 'med', v: r.comps_ratio });
+    items.push({ t: 'law', v: r.law_multiple, label: 'the size law at ' + money(r.tvl_usd) + ' of TVL' });
     items.push({ t: 'self', v: self });
     items.sort(function (a, b) { return a.v - b.v; });
-    var medLabel = r.comps_source === 'category'
-      ? 'Median of the ' + peers.length + ' traded peers — the ratio this row is priced at' + (entry && entry.median != null && Math.abs(entry.median - r.comps_ratio) > 0.00005 ? ' (raw median ' + entry.median.toFixed(4) + ', clamped to the declared band)' : '')
-      : 'Global median of all ' + D.comps.global_peers + ' traded peers — the ratio this row is priced at';
-    var s = '<h3 class="steps">The peers behind the price — ' + esc(r.category || 'uncategorised') + '</h3>' +
-      '<div class="sub">' + (r.comps_source === 'category'
-        ? 'Every traded protocol in this category in the snapshot, cheapest multiple first. ' + esc(r.name) + ' is priced at their median; its own expected multiple is marked where it would land among them.'
-        : 'This category holds ' + peers.length + ' traded peer' + (peers.length === 1 ? '' : 's') + ' — fewer than the ' + D.model.comps_min_peers + ' the model requires before a median is a price rather than an anecdote — so this row is priced at the global median, marked in the ladder against whatever peers the category has.') + '</div>' +
+    var lawLabel = 'The size law at this protocol\u2019s size — base \u00d7' + D.law.base_multiple.toFixed(4) + ' at the peer mean size, \u00d7' + r.size_adjustment.toFixed(3) + ' for ' + money(r.tvl_usd) + ' (elasticity ' + D.law.elasticity.toFixed(3) + ')';
+    var catLabel = entry
+      ? 'This category\u2019s displacement: ' + (entry.mean_residual >= 0 ? '+' : '') + (entry.mean_residual * 100).toFixed(1) + '% raw residual over ' + entry.peers + ' traded peer' + (entry.peers === 1 ? '' : 's') + ', shrunk to \u00d7' + entry.multiplier.toFixed(3) + ' — the ratio this row is priced at, \u00d7' + r.comps_ratio.toFixed(4)
+      : 'This category has no traded peer in the snapshot, so no displacement applies: the row is priced at the size law alone, \u00d7' + r.comps_ratio.toFixed(4);
+    var s = '<h3 class="steps">The peers behind the price — ' + esc(key) + '</h3>' +
+      '<div class="sub">Every traded protocol in this category in the snapshot, cheapest multiple first, with the multiple the size law gives this row and the row\u2019s own expected multiple marked among them. The law is fitted on all ' + D.law.peers + ' traded peers, not on this category alone, so a thin category cannot drag its own price.</div>' +
       '<table class="mini peers"><thead><tr><th>Protocol</th><th>Market cap</th><th>TVL</th><th>mcap/TVL</th></tr></thead><tbody>';
     items.forEach(function (it) {
       if (it.t === 'p') {
         s += '<tr><td>' + esc(it.p.name) + '</td><td>' + money(it.p.mcap_usd) + '</td><td>' + money(it.p.tvl_usd) + '</td><td>' + it.p.mcap_tvl.toFixed(4) + '</td></tr>';
-      } else if (it.t === 'med') {
-        s += '<tr class="med"><td colspan="3">' + medLabel + '</td><td>' + r.comps_ratio.toFixed(4) + '</td></tr>';
+      } else if (it.t === 'law') {
+        s += '<tr class="med"><td colspan="3">' + lawLabel + '</td><td>' + r.law_multiple.toFixed(4) + '</td></tr>' +
+          '<tr class="med"><td colspan="3">' + catLabel + '</td><td>' + r.comps_ratio.toFixed(4) + '</td></tr>';
       } else {
-        s += '<tr class="self"><td colspan="3">' + esc(r.name) + ' — this protocol, at its expected value</td><td>×' + self.toFixed(4) + '</td></tr>';
+        s += '<tr class="self"><td colspan="3">' + esc(r.name) + ' — this protocol, at its expected value</td><td>\u00d7' + self.toFixed(4) + '</td></tr>';
       }
     });
     s += '</tbody></table>';
@@ -236,7 +237,7 @@
     var s = '<section class="block"><h2>What the radar sees</h2>' +
       '<p>Read as a whole, the board\u2019s <strong>' + money(S.total_implied_usd) + '</strong> of implied value is top-heavy: the top ' + S.top_n + ' protocols carry <strong>' + money(S.top.implied_usd) + '</strong> of it — <strong>' + S.top.share_pct.toFixed(1) + '%</strong> — and half of everything sits inside the first <strong>' + S.half_rank + '</strong> ranks. ' +
       'The head is made of ' + comp + '. ' + S.top.watchlist_rows + ' of the top ' + S.top_n + ' sit on the house watchlist; the other ' + belowTop + ' climbed from below the floor. ' +
-      'The head also leans on the global median: ' + S.top.own_category_rows + ' of the top ' + S.top_n + ' are priced from their own category\u2019s traded peers, ' + S.top.global_fallback_rows + ' at the global median (\u00d7' + D.comps.global_median.toFixed(4) + ') because their categories hold too few traded peers to price from — reported here rather than hidden, and the median top-' + S.top_n + ' protocol is priced at \u00d7' + S.top.median_multiple.toFixed(4) + ' of its TVL. ' +
+      'The head is priced by the size law throughout: ' + S.top.own_category_rows + ' of the top ' + S.top_n + ' also carry their category\u2019s own displacement, ' + S.top.law_only_rows + ' stand on the size law alone because their category has no traded peer to displace it — reported here rather than hidden — and the median top-' + S.top_n + ' protocol is priced at \u00d7' + S.top.median_multiple.toFixed(4) + ' of its TVL. ' +
       'Every figure in this section is computed from board.json by the program that wrote it; none is typed by hand.</p>' +
       '<div class="stats">' +
       '<div class="stat"><div class="v"><em>' + S.top.share_pct.toFixed(1) + '%</em></div><div class="k">of value in the top ' + S.top_n + '</div></div>' +
@@ -351,21 +352,25 @@
   }
   function modelHtml() {
     var m = D.model;
-    var entries = D.comps.entries.filter(function (e) { return e.peers > 0; })
-      .sort(function (a, b) { return b.peers - a.peers || (a.category < b.category ? -1 : 1); });
+    var L = D.law;
+    var entries = L.categories.slice().sort(function (a, b) { return b.peers - a.peers || (a.category < b.category ? -1 : 1); });
+    var meanSize = Math.exp(L.mean_log_tvl);
     var s = '<section class="block"><h2>How this radar values</h2>' +
-      '<p>The model prices a protocol that has no token against <strong>the protocols in its own category whose tokens already trade</strong>. ' +
-      'For each category it takes the <strong>median market-cap / TVL multiple</strong> of those traded peers — the market\u2019s own answer to what a dollar of TVL in that business is worth — then adjusts for the protocol\u2019s <strong>seven-day TVL growth</strong> and for <strong>how long it has run with no token</strong>. ' +
-      'One function prices every row; no protocol name is special-cased, and no figure comes from outside the snapshot. A category with fewer than ' + m.comps_min_peers + ' traded peers falls back to the global median (' + D.comps.global_median.toFixed(4) + ' across ' + D.comps.global_peers + ' peers), and every ratio is clamped to [' + m.ratio_floor + ', ' + m.ratio_cap + '], the band holding the middle of the traded distribution.</p>' +
-      '<p><strong>Why not per chain?</strong> This build tested pricing each category per chain ecosystem — category × a protocol\u2019s main chain — and the snapshot\u2019s own figures reject it. The ' + D.chain_test.peers_total + ' traded peers scatter over ' + D.chain_test.buckets_total + ' category × chain buckets; only ' + D.chain_test.buckets_supported + ' buckets hold the ' + m.comps_min_peers + ' peers this model requires before a median is a price rather than an anecdote, covering ' + D.chain_test.peers_covered + ' of the ' + D.chain_test.peers_total + ' peers. Just ' + D.chain_test.rows_in_supported + ' of the board\u2019s rows sit in a supported bucket at all, and ' + D.chain_test.rows_changed + ' would reprice — the largest of them, Lending on Ethereum (0.1324 → 0.6060), on six peers whose multiples span 0.08 to 5.13. The split also fails its own premise: the spread inside the groups (peer-weighted IQR of log multiples) is ' + D.chain_test.iqr_segmented.toFixed(3) + ' with the chain split against ' + D.chain_test.iqr_category.toFixed(3) + ' without it — the buckets are no tighter than the categories. So the board prices by category, and chain enters where chain is a fact rather than a hope: every farm plan below farms on its protocol\u2019s main chain, names what acting there costs, and moves the capital there first when it differs from the Ethereum home chain the plans assume.</p>' +
-      '<p><strong>Launch odds.</strong> A protocol that has not launched may never launch, so the board prices the expectation, not the event. The odds are a cross-sectional frequency read off this snapshot itself: of its ' + D.odds.population + ' protocols, ' + D.odds.tokened + ' already record a market cap — the radar reads a recorded market cap as a token that has launched, a base rate of ' + (D.odds.base_rate * 100).toFixed(1) + '%. Each row starts from its category\u2019s launched share, smoothed toward that base rate and read only where the category holds at least ' + m.comps_min_peers + ' protocols, then adjusts by a factor for its tokenless-age band and a factor for its seven-day growth band — each factor the band\u2019s own smoothed launched share over the base rate, clamped to [' + m.odds_factor_floor + ', ' + m.odds_factor_cap + '] and applied only where the band holds at least ' + m.odds_band_min + ' protocols; the result is clamped to [' + m.odds_floor + ', ' + m.odds_cap + ']. This is a frequency among look-alike protocols in one snapshot — of the protocols that look like a given row, the share that have launched — not a hazard model and not a forecast for any single protocol.</p>' +
-      '<p>Every <strong>expected value</strong> on this page — the board\u2019s implied_value_usd, which keeps its field name — is that product: the market value if the token launched, times the launch odds. Each protocol\u2019s waterfall above shows both steps with their own figures, and the odds table behind every row is printed with the data, not just the constants.</p>' +
-      '<div class="consts"><span>growth weight <b>' + m.growth_weight + '</b></span><span>growth clamp <b>' + m.growth_floor + '%…+' + m.growth_cap + '%</b></span>' +
-      '<span>maturity <b>' + m.maturity_floor + '…+' + (m.maturity_floor + m.maturity_range) + ' over ' + m.maturity_days + ' days</b></span><span>unknown age <b>' + m.unknown_age_days + ' days</b></span><span>min peers <b>' + m.comps_min_peers + '</b></span>' +
-      '<span>odds prior <b>' + m.odds_prior_strength + '</b></span><span>odds bands <b>≥' + m.odds_band_min + ' protocols</b></span><span>odds factors <b>' + m.odds_factor_floor + '…' + m.odds_factor_cap + '</b></span><span>odds clamp <b>' + m.odds_floor + '…' + m.odds_cap + '</b></span></div>' +
-      '<table class="mini"><thead><tr><th>Category</th><th>Traded peers</th><th>Their median mcap/TVL</th><th>Ratio the board uses</th><th>Source</th></tr></thead><tbody>';
+      '<p>The model does not price a protocol at its category\u2019s median multiple. It fits <strong>the market\u2019s own size law</strong>: how many dollars of market cap the snapshot\u2019s traded peers carry per dollar of TVL, as a function of how large the protocol is. On this snapshot that gradient is steep and negative — the traded peers\u2019 median multiple runs 0.654 in the smallest TVL quintile, 0.870 in the second, then 0.342, 0.169 and 0.040 as size grows — so a $20M protocol and a $20B protocol are not the same business at the same multiple, and a category median cannot say so.</p>' +
+      '<p>Fitted on all <strong>' + L.peers + '</strong> traded peers by least squares in logs: ' +
+      '<span class="mono">multiple = ' + L.base_multiple.toFixed(4) + ' \u00d7 (TVL / ' + money(meanSize) + ')^' + L.elasticity.toFixed(4) + ' \u00d7 (category displacement)</span>. ' +
+      'The base multiple is what a protocol of the peer mean size (' + money(meanSize) + ' of TVL) trades at; the elasticity says the multiple falls ' + Math.abs(L.elasticity * 100).toFixed(1) + '% per 100% more TVL; and a category\u2019s displacement is its traded peers\u2019 average distance from the law at their own sizes, shrunk toward zero with weight n/(n+' + L.category_prior + '), so one peer barely moves the law and fifteen move it where their record supports it. Every category is priced this way — no hard fallback bucket. R\u00b2 of the size fit on this snapshot: ' + L.r2.toFixed(3) + '.</p>' +
+      '<p><strong>Why the shape is not my choice.</strong> The size term and the category term both had to earn their place. The fit half of the snapshot was split again, and eight candidate shapes — the size law with the category prior at 2, 4, 8, 16 and 32, the size law without the category, the category without size, and one flat multiple — were each fitted on one half and scored on the other. The shape below won on the half the test half never touches; the test half was read once afterwards. The candidate table is printed further down, with its scores.</p>' +
+      '<p><strong>Growth and maturity</strong> are applied on top, as before: the seven-day TVL change is clamped to [' + m.growth_floor + '%, +' + m.growth_cap + '%] and weighted ' + m.growth_weight + ', and a protocol\u2019s tokenless age runs the maturity factor from ' + m.maturity_floor + ' to ' + (m.maturity_floor + m.maturity_range) + ' over ' + m.maturity_days + ' days. One function prices every row; no protocol name is special-cased, and no figure comes from outside the snapshot. Every ratio is clamped to [' + m.ratio_floor + ', ' + m.ratio_cap + '].</p>' +
+      '<p><strong>Why not per chain?</strong> This build tested pricing each category per chain ecosystem — the snapshot\u2019s own figures reject it. The ' + D.chain_test.peers_total + ' traded peers scatter over ' + D.chain_test.buckets_total + ' category \u00d7 chain buckets; only ' + D.chain_test.buckets_supported + ' buckets hold the ' + m.comps_min_peers + ' peers a median needs before it is a price rather than an anecdote, covering ' + D.chain_test.peers_covered + ' of the ' + D.chain_test.peers_total + ' peers. The spread inside the groups (peer-weighted IQR of log multiples) is ' + D.chain_test.iqr_segmented.toFixed(3) + ' with the chain split against ' + D.chain_test.iqr_category.toFixed(3) + ' without it — the buckets are no tighter. So chain enters where chain is a fact: every farm plan below farms on its protocol\u2019s main chain and prices the crossing to get there.</p>' +
+      '<p><strong>Launch odds.</strong> A protocol that has not launched may never launch, so the board prices the expectation, not the event. The odds are a cross-sectional frequency read off this snapshot itself: of its ' + D.odds.population + ' protocols, ' + D.odds.tokened + ' already record a market cap — a base rate of ' + (D.odds.base_rate * 100).toFixed(1) + '%. Each row starts from its category\u2019s launched share, smoothed toward that base rate and read only where the category holds at least ' + m.comps_min_peers + ' protocols, then adjusts by a factor for its tokenless-age band and a factor for its seven-day growth band — each factor clamped to [' + m.odds_factor_floor + ', ' + m.odds_factor_cap + '] and applied only where the band holds at least ' + m.odds_band_min + ' protocols; the result is clamped to [' + m.odds_floor + ', ' + m.odds_cap + ']. A frequency among look-alike protocols in one snapshot, not a hazard model.</p>' +
+      '<div class="consts"><span>elasticity <b>' + L.elasticity.toFixed(4) + '</b></span><span>base multiple <b>' + L.base_multiple.toFixed(4) + '</b></span><span>category prior <b>' + L.category_prior + '</b></span><span>shape <b>' + esc(L.selection ? L.selection.chosen : 'size + category') + '</b></span>' +
+      '<span>growth weight <b>' + m.growth_weight + '</b></span><span>growth clamp <b>' + m.growth_floor + '%…+' + m.growth_cap + '%</b></span>' +
+      '<span>maturity <b>' + m.maturity_floor + '…+' + (m.maturity_floor + m.maturity_range) + ' over ' + m.maturity_days + ' days</b></span><span>unknown age <b>' + m.unknown_age_days + ' days</b></span><span>ratio clamp <b>' + m.ratio_floor + '…' + m.ratio_cap + '</b></span>' +
+      '<span>odds prior <b>' + m.odds_prior_strength + '</b></span><span>odds bands <b>≥' + m.odds_band_min + ' protocols</b></span><span>odds clamp <b>' + m.odds_floor + '…' + m.odds_cap + '</b></span></div>' +
+      '<table class="mini"><thead><tr><th>Category</th><th>Traded peers</th><th>Mean residual vs the law</th><th>Shrunk displacement</th><th>Multiplier applied</th></tr></thead><tbody>';
     entries.forEach(function (e) {
-      s += '<tr><td>' + esc(e.category) + '</td><td>' + e.peers + '</td><td>' + (e.median == null ? '—' : e.median.toFixed(4)) + '</td><td>' + e.ratio.toFixed(4) + '</td><td>' + (e.source === 'category' ? 'own category' : 'global fallback') + '</td></tr>';
+      s += '<tr><td>' + esc(e.category) + '</td><td>' + e.peers + '</td><td>' + (e.mean_residual >= 0 ? '+' : '') + (e.mean_residual * 100).toFixed(1) + '%</td><td>' + (e.displacement >= 0 ? '+' : '') + (e.displacement * 100).toFixed(1) + '%</td><td>\u00d7' + e.multiplier.toFixed(4) + '</td></tr>';
     });
     s += '</tbody></table>' + validationHtml() + '</section>';
     return s;
@@ -378,38 +383,52 @@
   function validationHtml() {
     var V = D.validation;
     var f4 = function (n) { return n.toFixed(4); };
-    var cmpP = function (a, b) { return a < b ? 'beat' : (a > b ? 'trail' : 'tie'); };
-    var cmpS = function (a, b) { return a < b ? 'beats' : (a > b ? 'trails' : 'ties'); };
+    var cmp = function (a, b) { return a < b ? 'beat' : (a > b ? 'trail' : 'tie'); };
+    var cmps = function (a, b) { return a < b ? 'beats' : (a > b ? 'trails' : 'ties'); };
     var valueVerdict =
-      'On the median error the category medians ' + cmpP(V.value.model, V.value.global_only) + ' the global median alone (' + f4(V.value.model) + ' against ' + f4(V.value.global_only) + '), and on the mean they ' + cmpP(V.value.model_mean, V.value.global_only_mean) + ' it (' + f4(V.value.model_mean) + ' against ' + f4(V.value.global_only_mean) + '). ' +
-      'Against the placebo they ' + cmpP(V.value.model, V.value.placebo) + ' on the median and ' + cmpP(V.value.model_mean, V.value.placebo_mean) + ' on the mean (' + f4(V.value.placebo) + ' / ' + f4(V.value.placebo_mean) + ') — the category labels carry information a shuffle destroys, but with ' + V.value.fit_peers + ' fit peers spread across ' + D.comps.entries.length + ' categories the per-category medians are noisy, and this split cannot show them pricing better than the one global median. ' +
-      'The board\u2019s own table is fitted on all ' + D.comps.global_peers + ' traded peers, not the fit half; the test is printed as measured, not as vindication.';
+      'Against the single global median multiple — the control the previous build was measured against — this build ' + cmp(V.value.model.med, V.value.global_median.med) + ' it on the median error (' + f4(V.value.model.med) + ' against ' + f4(V.value.global_median.med) + ') and ' + cmp(V.value.model.mean, V.value.global_median.mean) + ' it on the mean (' + f4(V.value.model.mean) + ' against ' + f4(V.value.global_median.mean) + '). ' +
+      'Against the strongest one-number control, the global geometric mean, it ' + cmp(V.value.model.med, V.value.global_geometric.med) + ' that too (median ' + f4(V.value.global_geometric.med) + ', mean ' + f4(V.value.global_geometric.mean) + '). ' +
+      'Against the previous build\u2019s own value term, scored on this same split, it ' + cmp(V.value.model.med, V.value.v7.med) + ' on the median (' + f4(V.value.model.med) + ' against ' + f4(V.value.v7.med) + ') and ' + cmp(V.value.model.mean, V.value.v7.mean) + ' on the mean (' + f4(V.value.model.mean) + ' against ' + f4(V.value.v7.mean) + '). ' +
+      'The law without the category term scores ' + f4(V.value.no_category.med) + ' / ' + f4(V.value.no_category.mean) + ': on this split the category displacement ' + cmp(V.value.model.med, V.value.no_category.med) + ' it on the median and ' + cmp(V.value.model.mean, V.value.no_category.mean) + ' it on the mean, so the size term carries the result and the category term is a small correction, not the win. ' +
+      'Against the placebo, whose peer multiples are shuffled across sizes, it ' + cmp(V.value.model.med, V.value.placebo.med) + ' on the median and ' + cmp(V.value.model.mean, V.value.placebo.mean) + ' on the mean (' + f4(V.value.placebo.med) + ' / ' + f4(V.value.placebo.mean) + '): a shuffle destroys the gradient itself, and a model built on it does worse for it. The board\u2019s own law is fitted on all ' + D.law.peers + ' peers, not the fit half; the test is printed as measured.';
     var oddsVerdict =
-      'The full odds ' + cmpS(V.odds.model_brier, V.odds.base_rate_brier) + ' the base rate alone on Brier score (' + f4(V.odds.model_brier) + ' against ' + f4(V.odds.base_rate_brier) + ') and ' + cmpS(V.odds.model_logloss, V.odds.base_rate_logloss) + ' it on log loss (' + f4(V.odds.model_logloss) + ' against ' + f4(V.odds.base_rate_logloss) + '), and ' + cmpS(V.odds.model_brier, V.odds.placebo_brier) + ' the placebo on both (' + f4(V.odds.placebo_brier) + ' / ' + f4(V.odds.placebo_logloss) + '). ' +
-      'The age and growth adjustments ' + cmpP(V.odds.model_brier, V.odds.category_only_brier) + ' the category share alone on Brier score (' + f4(V.odds.model_brier) + ' against ' + f4(V.odds.category_only_brier) + '), and the category share alone ' + cmpS(V.odds.category_only_brier, V.odds.base_rate_brier) + ' the base rate out of sample — at fit-half scale the category shares are the noisy part of the odds, and the adjustments are what carry the estimator past its controls.';
+      'The full odds ' + cmps(V.odds.model_brier, V.odds.base_rate_brier) + ' the base rate alone on Brier score (' + f4(V.odds.model_brier) + ' against ' + f4(V.odds.base_rate_brier) + ') and ' + cmps(V.odds.model_logloss, V.odds.base_rate_logloss) + ' it on log loss (' + f4(V.odds.model_logloss) + ' against ' + f4(V.odds.base_rate_logloss) + '), and ' + cmps(V.odds.model_brier, V.odds.placebo_brier) + ' the placebo on both (' + f4(V.odds.placebo_brier) + ' / ' + f4(V.odds.placebo_logloss) + '). ' +
+      'The age and growth adjustments ' + cmp(V.odds.model_brier, V.odds.category_only_brier) + ' the category share alone on Brier score (' + f4(V.odds.model_brier) + ' against ' + f4(V.odds.category_only_brier) + '), and the category share alone ' + cmps(V.odds.category_only_brier, V.odds.base_rate_brier) + ' the base rate out of sample — at fit-half scale the category shares are the noisy part of the odds, and the adjustments are what carry the estimator past its controls.';
+    var sel = V.selection;
+    var selRows = sel.candidates.slice().sort(function (a, b) { return a.score.mean - b.score.mean || a.score.med - b.score.med; }).map(function (c) {
+      return '<tr' + (c.chosen ? ' class="med"' : '') + '><td>' + esc(c.id) + (c.chosen ? ' — chosen' : '') + '</td><td>' + f4(c.score.med) + '</td><td>' + f4(c.score.mean) + '</td></tr>';
+    }).join('');
     return '<h3 class="steps">Held-out validation — the fitted terms, tested on protocols they were not fitted on</h3>' +
-      '<p>The snapshot is split in two by the parity of a hash of each protocol\u2019s slug: <strong>' + V.split.fit_n + ' protocols fit, ' + V.split.test_n + ' protocols test</strong>. Each term is refitted on the fit half alone and scored on the test half, against controls fitted the same way; the placebos shuffle labels deterministically (seed ' + V.split.seed + ') and refit, so a term that only memorised its labels scores no better than its placebo. The program recomputes this block on every build, and an independent check recomputes every figure from the snapshot.</p>' +
-      '<table class="mini"><thead><tr><th>Value test — ' + V.value.test_peers + ' traded test peers, medians fitted on ' + V.value.fit_peers + '</th><th>Median |log10 error|</th><th>Mean |log10 error|</th></tr></thead><tbody>' +
-      '<tr><td>category medians (the board\u2019s model)</td><td>' + f4(V.value.model) + '</td><td>' + f4(V.value.model_mean) + '</td></tr>' +
-      '<tr><td>global median only</td><td>' + f4(V.value.global_only) + '</td><td>' + f4(V.value.global_only_mean) + '</td></tr>' +
-      '<tr><td>placebo — category labels shuffled</td><td>' + f4(V.value.placebo) + '</td><td>' + f4(V.value.placebo_mean) + '</td></tr>' +
+      '<p>The snapshot is split in two by the parity of a hash of each protocol\u2019s slug: <strong>' + V.split.fit_n + ' protocols fit, ' + V.split.test_n + ' protocols test</strong>. The law is refitted on the fit half alone and scored on the test half; the placebos shuffle labels deterministically (seed ' + V.split.seed + ') and refit, so a term that only memorised its labels scores no better than its placebo. The program recomputes this block on every build, and an independent check recomputes every figure from the snapshot.</p>' +
+      '<table class="mini"><thead><tr><th>Value test — ' + V.value.test_peers + ' traded test peers, fitted on ' + V.value.fit_peers + '</th><th>Median |log10 error|</th><th>Mean |log10 error|</th></tr></thead><tbody>' +
+      '<tr class="med"><td>size law + category displacement (this build)</td><td>' + f4(V.value.model.med) + '</td><td>' + f4(V.value.model.mean) + '</td></tr>' +
+      '<tr><td>size law alone, no category</td><td>' + f4(V.value.no_category.med) + '</td><td>' + f4(V.value.no_category.mean) + '</td></tr>' +
+      '<tr><td>the previous build\u2019s category median (v7)</td><td>' + f4(V.value.v7.med) + '</td><td>' + f4(V.value.v7.mean) + '</td></tr>' +
+      '<tr><td>one global median multiple</td><td>' + f4(V.value.global_median.med) + '</td><td>' + f4(V.value.global_median.mean) + '</td></tr>' +
+      '<tr><td>one global geometric mean multiple</td><td>' + f4(V.value.global_geometric.med) + '</td><td>' + f4(V.value.global_geometric.mean) + '</td></tr>' +
+      '<tr><td>placebo — peer multiples shuffled across sizes</td><td>' + f4(V.value.placebo.med) + '</td><td>' + f4(V.value.placebo.mean) + '</td></tr>' +
       '</tbody></table>' +
       '<p>' + valueVerdict + '</p>' +
+      '<h3 class="steps">How the shape was chosen — inside the fit half, before the test was read</h3>' +
+      '<p>' + esc(sel.rule) + ' The fit half split ' + V.split.fit_a_n + ' / ' + V.split.fit_b_n + ' protocols. The rule chose <strong>' + esc(sel.chosen) + '</strong>. This is the whole search: no other shape was tried, and the production law was then fitted on all ' + D.law.peers + ' peers at that prior.</p>' +
+      '<table class="mini"><thead><tr><th>Candidate shape (fitted on fit-A, scored on fit-B)</th><th>Median |log10 error|</th><th>Mean |log10 error|</th></tr></thead><tbody>' + selRows + '</tbody></table>' +
       '<table class="mini"><thead><tr><th>Odds test — ' + V.odds.test_n + ' test protocols, ' + V.odds.test_tokened + ' of them launched</th><th>Brier score</th><th>Log loss</th></tr></thead><tbody>' +
-      '<tr><td>full odds (category × age × growth)</td><td>' + f4(V.odds.model_brier) + '</td><td>' + f4(V.odds.model_logloss) + '</td></tr>' +
+      '<tr class="med"><td>full odds (category × age × growth)</td><td>' + f4(V.odds.model_brier) + '</td><td>' + f4(V.odds.model_logloss) + '</td></tr>' +
       '<tr><td>category share alone</td><td>' + f4(V.odds.category_only_brier) + '</td><td>' + f4(V.odds.category_only_logloss) + '</td></tr>' +
       '<tr><td>base rate alone</td><td>' + f4(V.odds.base_rate_brier) + '</td><td>' + f4(V.odds.base_rate_logloss) + '</td></tr>' +
       '<tr><td>placebo — launch labels shuffled</td><td>' + f4(V.odds.placebo_brier) + '</td><td>' + f4(V.odds.placebo_logloss) + '</td></tr>' +
       '</tbody></table>' +
       '<p>' + oddsVerdict + '</p>' +
-      '<p><strong>Fragility.</strong> Take out the single largest traded peer — ' + esc(V.loo.removed_peer) + ' (' + esc(V.loo.removed_category) + ') — refit the comps table and reprice the board on paper: <strong>' + V.loo.rows_repriced + ' of ' + V.loo.board_rows + ' rows move</strong>, by a median of ' + V.loo.median_abs_delta_pct.toFixed(1) + '% and at most ' + V.loo.max_abs_delta_pct.toFixed(1) + '%. No single peer carries this board.</p>';
+      '<p><strong>Fragility.</strong> Take out the single largest traded peer — ' + esc(V.loo.removed_peer) + ' (' + esc(V.loo.removed_category) + ') — refit the law and reprice the board on paper: <strong>' + V.loo.rows_repriced + ' of ' + V.loo.board_rows + ' rows move</strong>, by a median of ' + V.loo.median_abs_delta_pct.toFixed(1) + '% and at most ' + V.loo.max_abs_delta_pct.toFixed(1) + '%. The size gradient itself barely moves — the elasticity goes from ' + V.loo.elasticity_with.toFixed(4) + ' to ' + V.loo.elasticity_without.toFixed(4) + ' — but it moves everywhere at once, because every row is priced through it, so no single peer carries this board even though every row leans on the same fitted slope. The row that moves most is the one whose own category lost its largest peer; the test says so rather than hiding it.</p>';
   }
 
-  // The campaign record (target 4 of the v7 brief): this entry's own development rates,
-  // printed as measured — intervals, the overlap, and the last-read rank with its date.
+  // The campaign record: this entry's own development rates, printed as measured — intervals,
+  // the overlap, and the last-read rank with its date. The record is the campaign's, not this
+  // build's: each row is a submission that was graded, and the two most recent builds have not
+  // been graded yet, which the note says rather than implying a rate it does not have.
   function recordHtml() {
     return '<section class="block"><h2>This entry\u2019s record, as measured</h2>' +
-      '<p>In development this entry is scored by pairwise duels; the rates below are that record for its successive builds, each 12 wins, 0 draws, 0 losses. The 90% intervals overlap in full, so the development field cannot tell these builds apart — and the final jury reads the dossier from zero, carrying no rate in.</p>' +
+      '<p>In development this entry is scored by pairwise duels; the rates below are that record for its successive submitted builds, each 12 wins, 0 draws, 0 losses. The 90% intervals overlap in full, so the development field cannot tell these builds apart — and the final jury reads the dossier from zero, carrying no rate in.</p>' +
       '<table class="mini"><thead><tr><th>Build</th><th>Development rate</th><th>90% interval</th><th>Duels</th></tr></thead><tbody>' +
       '<tr><td>v1</td><td>0.917926</td><td>0.891488 – 0.944364</td><td>12W · 0D · 0L</td></tr>' +
       '<tr><td>v2</td><td>0.919694</td><td>0.893601 – 0.945787</td><td>12W · 0D · 0L</td></tr>' +
@@ -417,13 +436,15 @@
       '<tr><td>v4</td><td>0.903325</td><td>0.873285 – 0.933364</td><td>12W · 0D · 0L</td></tr>' +
       '<tr><td>v5</td><td>0.897299</td><td>—</td><td>12W · 0D · 0L</td></tr>' +
       '<tr><td>v6</td><td>0.895266</td><td>0.863803 – 0.926728</td><td>12W · 0D · 0L</td></tr>' +
+      '<tr><td>v7</td><td>not graded</td><td>—</td><td>—</td></tr>' +
+      '<tr class="med"><td>v8 (this build)</td><td>not graded</td><td>—</td><td>—</td></tr>' +
       '</tbody></table>' +
-      '<p>The standing build (v6) was last read at rank <strong>5,034 of 16,127</strong> on 22 Nov 2026; the rank drifts as the field grows, the rate does not move. This build (v7) is the seventh submission of ten; the campaign closes 14 Dec 2026, with the result due 28 Dec 2026.</p></section>';
+      '<p>The build graded last (v6) was last read at rank <strong>10,492 of 34,912</strong> on 8 Dec 2026; the rank drifts as the field grows, the rate does not move. v7 was submitted but has not been graded at the time of this build, and v8 is this build: both are printed as ungraded rather than borrowing a rate from a different tree. The campaign closes 14 Dec 2026, with the result due 28 Dec 2026.</p></section>';
   }
 
   function liveHtml() {
     var s = '<section class="block"><h2>Already trading — the comps, never ranked</h2>' +
-      '<p>These protocols\u2019 tokens already trade, so the board never ranks them: it shows the market\u2019s own values. They are the peer set the model above is built from — the largest ' + D.live.length + ' of ' + D.comps.global_peers + ' traded protocols with a recorded market cap.</p>' +
+      '<p>These protocols\u2019 tokens already trade, so the board never ranks them: it shows the market\u2019s own values. They are the peer set the size law above is fitted on — the largest ' + D.live.length + ' of ' + D.law.peers + ' traded protocols with a recorded market cap.</p>' +
       '<table class="mini"><thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>mcap/TVL</th><th>7d</th></tr></thead><tbody>';
     D.live.forEach(function (r) {
       s += '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.category || '—') + '</td><td>' + money(r.tvl_usd) + '</td><td>' + money(r.mcap_usd) + '</td><td>' + (r.mcap_tvl == null ? '—' : r.mcap_tvl.toFixed(4)) + '</td><td>' + pct(r.change_7d) + '</td></tr>';

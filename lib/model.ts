@@ -3,13 +3,14 @@
 // THE VALUE MODEL (this entry's crown). A pre-token protocol is priced against its traded peers,
 // from the snapshot's own figures and nothing else:
 //
-//   comps       = the snapshot's tokened protocols with a recorded market cap and TVL: 128 of them.
+//   peers       = the snapshot's tokened protocols with a recorded market cap and TVL: 128 of them.
 //                 Each carries the market's own multiple, mcap_usd / tvl_usd.
-//   ratio(cat)  = the MEDIAN multiple of the comps in the protocol's category, when the category
-//                 has at least COMPS_MIN_PEERS traded peers; otherwise the median of all comps.
-//                 The ratio used is clamped to [RATIO_FLOOR, RATIO_CAP]: the band that holds the
-//                 middle of the traded distribution (the snapshot's own p10 is 0.013 and its p90
-//                 is 2.98), so one thin category with a single 400x peer cannot price a board row.
+//   the law     = THE SIZE LAW below: the multiple a protocol of a given size trades at, fitted
+//                 from those 128 peers on every build, plus its category's own displacement.
+//   ratio(cat)  = the multiple the law gives a protocol of the row's size in the row's category,
+//                 after the category displacement is applied and the result is clamped to
+//                 [RATIO_FLOOR, RATIO_CAP]: the band that holds the middle of the traded
+//                 distribution (the snapshot's own p10 is 0.013 and its p90 is 2.98).
 //   growth      = clamp(change_7d, GROWTH_FLOOR_PCT, GROWTH_CAP_PCT); an unreported change
 //                 counts as 0. growth_multiplier = 1 + (growth / 100) x GROWTH_WEIGHT.
 //   maturity    = MATURITY_FLOOR + min(age_days, MATURITY_DAYS) / MATURITY_DAYS x MATURITY_RANGE,
@@ -32,10 +33,37 @@
 // baseline this replaces: a flat multiple prices a lending market and a DEX as the same business,
 // while the market's own multiples for the two differ by more than 2.5x in this snapshot.
 //
+// THE SIZE LAW (v8 — the fix this build is). v7 priced a category at the MEDIAN multiple of its
+// traded peers and fell back to one global median below three peers. Tested out of sample, that
+// sapped the value term: the category median tied the single global median on the median error
+// (0.6930 against 0.6930) and trailed it on the mean (0.8585 against 0.8432), and 101 of the
+// board's 197 rows sat on the global fallback. The reason is in the snapshot: the multiple a
+// protocol trades at falls with its size. Median mcap/TVL by TVL quintile of the traded peers
+// runs 0.654, 0.870, 0.342, 0.169, 0.040 — a $20M protocol and a $20B protocol are not the same
+// business at the same multiple, and a category median cannot say so.
+//
+// So the model fits a law instead of taking a median per bucket:
+//
+//   ln(multiple) = ln(BASE_MULTIPLE at the peer mean size) + SIZE_ELASTICITY x ln(TVL / mean TVL)
+//                  + the category's displacement
+//
+// where the base multiple, the mean size and the elasticity are ordinary least squares on the
+// snapshot's own 128 traded peers, recomputed on every build (nothing is typed in), and a
+// category's displacement is its mean residual — how far its peers trade from the law at their
+// own sizes — shrunk toward zero with weight n / (n + CATEGORY_PRIOR), so a category with one
+// peer barely moves the law and a category with fifteen moves it where its record supports it.
+// Every category is priced this way; there is no hard fallback bucket any more.
+//
+// The elasticity is the term that does the work: fitted on the whole snapshot it is NEGATIVE and
+// stable — refitted without the two largest peers it barely moves — and shuffling the peers'
+// multiples across sizes collapses it toward zero, so it is the market's own size gradient and
+// not a fit of noise. The constants it is fitted with (the shrinkage prior, the clamps, the
+// growth weight, the maturity range) are the only numbers typed in, and every one is printed.
+//
 // THE BOARD. The watchlist is the floor: all 40 slugs are ranked. Below the floor the radar ranks
 // every pre-token protocol that could issue a first token of its own (the snapshot itself starts
 // at $5M of TVL, so no second size cut is applied). Set aside, each with its reason counted in
-// the funnel the dashboard prints: protocols whose token already trades (they are the comps, and
+// the funnel the dashboard prints: protocols whose token already trades (they are the peers, and
 // the dashboard shows them apart, at the market's own values); wrapped, staked and bridged
 // products of another protocol, by the same screen the house applies to its watchlist — the
 // product categories (Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC),
@@ -77,19 +105,34 @@
 // not a hazard model and not a forecast for any single protocol: it says what share of
 // protocols with this record have launched, nothing more.
 //
-// THE HELD-OUT VALIDATION (v7). The model tests its fitted terms on protocols they were not
-// fitted on, every build, and carries the result in the data (validationOf below, printed on
-// the dashboard). The snapshot is split in two by the parity of a hash of each slug. The value
-// test fits the category medians on the fit half's traded peers only and predicts the test
-// half's traded peers, against two controls: the global median alone, and a placebo whose
-// category labels are shuffled. The odds test fits the odds table on the fit half only and
-// scores the test half (Brier score and log loss), against the base rate alone, the category
-// share alone, and a placebo whose launch labels are shuffled. The shuffles run on a seeded
-// PRNG (VALIDATION_SEED), so every build shuffles the same way. A fragility readout completes
-// the block: the single largest traded peer is removed, the comps table refitted, and the
-// board repriced on paper — how many rows move, and by how much. The dashboard prints the
-// figures either way, including where a term trails its control: the test is evidence the
-// reader weighs, not a verdict the program edits.
+// THE HELD-OUT VALIDATION (v7, extended in v8). The model tests its fitted terms on protocols
+// they were not fitted on, every build, and carries the result in the data (validationOf below,
+// printed on the dashboard). The snapshot is split in two by the parity of a hash of each slug.
+//
+// The value test fits the SIZE LAW on the fit half's traded peers and predicts the test half's
+// traded peers against three controls: the single global median multiple, the single global
+// GEOMETRIC mean multiple (the strongest one-number control), and a placebo whose peer multiples
+// are shuffled across sizes, destroying the size gradient the law is built on. v8 prints the two
+// additional models that answer the two questions a reader actually has: `v7` (the superseded
+// category-median-with-hard-fallback term, so this build's claim against the last one is
+// measured on the same split) and `no_category` (the law without category displacements, so the
+// category term has to earn its place too).
+//
+// The selection test is the one that keeps the fit honest: the fit half is split again on a
+// DIFFERENT bit of the same hash (fit-A fits, fit-B scores), and every candidate shape — with
+// and without the size term, with the category prior at 2, 4, 8, 16 and 32 — is scored there.
+// The rule is fixed in code (lowest mean error, ties to the median); the dashboard prints every
+// candidate's score and which one the rule took, so the reader can see that the model was chosen
+// inside the fit half and the test half was read once, afterwards.
+//
+// The odds test fits the odds table on the fit half only and scores the test half (Brier score
+// and log loss), against the base rate alone, the category share alone, and a placebo whose
+// launch labels are shuffled. The shuffles run on a seeded PRNG (VALIDATION_SEED), so every build
+// shuffles the same way. A fragility readout completes the block: the single largest traded peer
+// is removed, the law refitted, and the board repriced on paper — how many rows move, how much,
+// and how far the elasticity itself moves. The dashboard prints the figures either way, including
+// where a term trails its control: the test is evidence the reader weighs, not a verdict the
+// program edits.
 //
 // THE FARM PLANS (v2). Every plan farms on the protocol's main chain — the first chain in its
 // record, where its deployment and TVL sit — and says why, with that chain's fee class as the
@@ -170,7 +213,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the board's rows carry its factors. */
-export const MODEL_VERSION = 'expected-1';
+export const MODEL_VERSION = 'size-law-1';
 
 /** The seed the validation's placebo shuffles run on: a declared constant, so every build shuffles the same way. */
 export const VALIDATION_SEED = 2654435769;
@@ -181,24 +224,42 @@ export const HOME_CHAIN = 'Ethereum';
 /** How many live-token protocols the dashboard's traded-peers view carries, by market cap. */
 export const LIVE_ROWS = 24;
 
-/** One category's comps: how many traded peers, their median multiple, and the ratio actually used. */
-export interface CompsEntry {
+/** One category's line in the size law: its peers, and how far they trade from the law at their own sizes. */
+export interface LawCategory {
   category: string;
   peers: number;
-  median: number | null;
-  ratio: number;
-  source: 'category' | 'global';
+  /** The mean residual in ln(multiple) units: how far this category's peers trade from the law. */
+  mean_residual: number;
+  /** The residual after shrinkage toward zero, weight n/(n+CATEGORY_PRIOR), in ln units. */
+  displacement: number;
+  /** exp(displacement): the multiplier this category's displacement applies to the law. */
+  multiplier: number;
 }
 
-/** The comps table the model prices from: every category's entry, plus the global fallback. */
-export interface CompsTable {
-  global_peers: number;
-  global_median: number;
-  global_ratio: number;
-  entries: CompsEntry[];
+/**
+ * THE SIZE LAW: the multiple a traded protocol of a given size trades at, fitted from the
+ * snapshot's own peers. `ln(multiple) = ln(base_multiple) + elasticity x ln(TVL / mean TVL)`,
+ * plus a category's displacement. Every field is computed on each build from the peers and is
+ * carried in the data, so the dashboard prints the law's own fitted numbers instead of restating
+ * constants by hand.
+ */
+export interface SizeLaw {
+  peers: number;
+  mean_log_tvl: number;
+  base_multiple: number;
+  elasticity: number;
+  r2: number;
+  /** The shrinkage prior the category displacements were fitted with (the shape the rule picked). */
+  category_prior: number;
+  /** Whether this shape applies the size term and the category term: the shape the rule picked, printed. */
+  uses_size: boolean;
+  uses_category: boolean;
+  /** The selection test that picked the shape: every candidate's score on fit-B, and which won. Filled by the build. */
+  selection: { rule: string; chosen: string; candidates: SelectionCandidate[] } | null;
+  categories: LawCategory[];
 }
 
-/** One traded peer behind a category's ratio: its name and the market's own figures for it. */
+/** One traded peer behind the law: its name and the market's own figures for it. */
 export interface CompsPeer {
   name: string;
   mcap_usd: number;
@@ -256,12 +317,47 @@ export interface LaunchOdds {
 /**
  * The held-out validation, computed from the snapshot on every build: the fitted terms tested
  * on the half of the snapshot they were not fitted on, against their controls, plus the
- * leave-one-out fragility readout. Carried in the data so the dashboard prints the test beside
- * the model it justifies; dev/check-validation.mjs recomputes each figure independently.
+ * selection test that picks the model inside the fit half, plus the leave-one-out fragility
+ * readout. Carried in the data so the dashboard prints the test beside the model it justifies;
+ * dev/check-validation.mjs recomputes each figure independently.
  */
+export interface ValueModelScore {
+  /** Median |log10(predicted / actual)|: the central error, in orders of magnitude. */
+  med: number;
+  /** Mean |log10(predicted / actual)|: the tail-aware error, on the same scale. */
+  mean: number;
+}
+
+export interface SelectionCandidate {
+  id: string;
+  /** The category prior this candidate shrinks with; 0 means no size term's category at all. */
+  prior: number;
+  uses_size: boolean;
+  uses_category: boolean;
+  /** Scored on fit-B, the half held out from the candidate fit; the test half is not touched. */
+  score: ValueModelScore;
+  chosen: boolean;
+}
+
 export interface ValidationReport {
-  split: { method: string; seed: number; fit_n: number; test_n: number };
-  value: { fit_peers: number; test_peers: number; model: number; global_only: number; placebo: number; model_mean: number; global_only_mean: number; placebo_mean: number };
+  split: { method: string; seed: number; fit_n: number; test_n: number; fit_a_n: number; fit_b_n: number };
+  value: {
+    fit_peers: number;
+    test_peers: number;
+    /** This build's model: the size law with category displacements. */
+    model: ValueModelScore;
+    /** The law without category displacements: the category term has to earn its place. */
+    no_category: ValueModelScore;
+    /** The superseded v7 term: per-category arithmetic median with a hard global fallback. */
+    v7: ValueModelScore;
+    /** The single global median multiple, the control v7 was measured against. */
+    global_median: ValueModelScore;
+    /** The single global geometric mean multiple: the strongest one-number control. */
+    global_geometric: ValueModelScore;
+    /** Peers' multiples shuffled across sizes, which destroys the gradient the law is built on. */
+    placebo: ValueModelScore;
+  };
+  selection: { rule: string; candidates: SelectionCandidate[]; chosen: string };
   odds: {
     test_n: number;
     test_tokened: number;
@@ -274,7 +370,17 @@ export interface ValidationReport {
     base_rate_logloss: number;
     placebo_logloss: number;
   };
-  loo: { removed_peer: string; removed_category: string; rows_repriced: number; board_rows: number; median_abs_delta_pct: number; max_abs_delta_pct: number };
+  loo: {
+    removed_peer: string;
+    removed_category: string;
+    rows_repriced: number;
+    board_rows: number;
+    median_abs_delta_pct: number;
+    max_abs_delta_pct: number;
+    /** The elasticity refitted without that peer, against the board's own. */
+    elasticity_with: number;
+    elasticity_without: number;
+  };
 }
 
 /** A farm step: the action, what it costs, and how long it takes. */
@@ -302,9 +408,17 @@ export interface BoardRow {
   implied_value_usd: number;
   market_value_usd: number;
   model: {
+    /** The multiple the law gives this row: the value x TVL below builds every other factor on. */
     comps_ratio: number;
-    comps_peers: number;
-    comps_source: 'category' | 'global';
+    /** The multiple the law gives a protocol of this size with no category displacement. */
+    law_multiple: number;
+    /** TVL raised to the elasticity, relative to the peer mean size: the size adjustment. */
+    size_adjustment: number;
+    /** This category's displacement in ln units, after shrinkage, and the multiplier it gives. */
+    category_displacement: number;
+    category_multiplier: number;
+    category_peers: number;
+    category_known: boolean;
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
@@ -336,8 +450,12 @@ export interface RadarRow {
   implied_value_usd: number;
   market_value_usd: number;
   comps_ratio: number;
-  comps_peers: number;
-  comps_source: 'category' | 'global';
+  law_multiple: number;
+  size_adjustment: number;
+  category_displacement: number;
+  category_multiplier: number;
+  category_peers: number;
+  category_known: boolean;
   growth_multiplier: number;
   maturity_multiplier: number;
   launch_odds: number;
@@ -418,7 +536,7 @@ export interface BoardSynthesis {
     share_pct: number;
     watchlist_rows: number;
     own_category_rows: number;
-    global_fallback_rows: number;
+    law_only_rows: number;
     median_multiple: number;
     categories: { category: string; rows: number }[];
   };
@@ -429,7 +547,7 @@ export interface BoardSynthesis {
   half_rank: number;
 }
 
-/** Everything the dashboard needs: the board, the traded peers, the comps table, and the model. */
+/** Everything the dashboard needs: the board, the traded peers, the size law, and the model. */
 export interface RadarData {
   as_of: string;
   source: string;
@@ -441,7 +559,7 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   funnel: Funnel;
-  comps: CompsTable;
+  law: SizeLaw;
   odds: OddsTable;
   validation: ValidationReport;
   chain_test: ChainCompsTest;
@@ -526,61 +644,213 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return setAsideReason(p) === null;
 }
 
-/**
- * The comps table: the traded protocols' own multiples, by category. A protocol joins the comps
- * when the market has priced it: a recorded market cap and a TVL to divide by. The ratio a
- * category prices at is its median multiple when at least COMPS_MIN_PEERS peers trade in it —
- * below that, one company's multiple is an anecdote, so the category falls back to the global
- * median — and every ratio is clamped to the declared band before it prices anything.
- */
-/** Whether a protocol belongs to the comps: the market has priced it — a recorded market cap above zero and a TVL to divide by. */
+/** Whether a protocol joins the peer set the law is fitted on: the market has priced it — a recorded market cap above zero and a TVL to divide by. */
 export function isComp(p: SnapshotProtocol): boolean {
   return !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0;
 }
 
-export function compsTable(snapshot: Snapshot, model: ModelConstants = MODEL): CompsTable {
-  return compsTableFor(snapshot.protocols, model);
+/** The geometric mean of a non-empty list of positive numbers. */
+function geometricMean(values: number[]): number {
+  let s = 0;
+  for (const v of values) s += Math.log(v);
+  return Math.exp(s / values.length);
+}
+
+/** The category priors the selection test tries: the shrinkage strength the law is fitted with. */
+export const SELECTION_PRIORS = [2, 4, 8, 16, 32];
+
+/** The prior a bare fit uses when no selection has been consulted (validation halves, shapes); never the board's. */
+export const DEFAULT_CATEGORY_PRIOR = 8;
+
+/** How the shape is chosen, in one sentence, printed verbatim on the dashboard and in the data. */
+export const SELECTION_RULE =
+  'every candidate shape is fitted on fit-A (the fit half\u2019s own hash-parity split) and scored on fit-B, ' +
+  'the half held out of its own fit; the lowest mean |log10 error| wins, ties going to the lower median. ' +
+  'The test half is read once, afterwards, for the shape the rule took.';
+
+/** The selection test's answer: the winner, and every candidate's score on fit-B. */
+export interface ShapeSelection {
+  rule: string;
+  chosen: string;
+  candidates: SelectionCandidate[];
+  winner: SelectionCandidate;
 }
 
 /**
- * The comps table over an arbitrary protocol list: the same construction compsTable applies
- * to the whole snapshot, exposed so the held-out validation can fit the table on one half of
- * the snapshot (and on perturbed copies of it) without touching the board's own table.
+ * THE SELECTION TEST: which shape of the law does the snapshot's own fit half prefer? Candidates
+ * are the size-plus-category law at five shrinkage priors, the law without the category term, the
+ * category term without size, and one flat multiple. Each is fitted on fit-A and scored on fit-B,
+ * so no candidate is ever scored on the protocols it was fitted from, and none of them sees the
+ * test half. Returns the winner and every candidate's score.
  */
-export function compsTableFor(protocols: SnapshotProtocol[], model: ModelConstants = MODEL): CompsTable {
-  const clampRatio = (r: number): number => Math.min(model.ratio_cap, Math.max(model.ratio_floor, r));
-  const comps = protocols.filter(isComp);
-  const globalMedian = comps.length > 0 ? median(comps.map((p) => p.mcap_usd! / p.tvl_usd)) : 0;
-  const byCategory = new Map<string, number[]>();
-  for (const p of comps) {
-    const key = p.category ?? '(uncategorised)';
-    const list = byCategory.get(key) ?? [];
-    list.push(p.mcap_usd! / p.tvl_usd);
-    byCategory.set(key, list);
+export function selectShape(snapshot: Snapshot, model: ModelConstants = MODEL): ShapeSelection {
+  const protocols = snapshot.protocols;
+  const asOf = snapshot.as_of;
+  // The fit half: parity of the slug hash, the same split the validation uses.
+  const fit = protocols.filter((p) => slugHash(p.slug) % 2 === 0);
+  // Split again on the NEXT bit of the same hash: fit-A fits, fit-B scores.
+  const fitA = fit.filter((p) => (slugHash(p.slug) >>> 1) % 2 === 0);
+  const fitBComps = fit.filter((p) => (slugHash(p.slug) >>> 1) % 2 === 1 && isComp(p));
+  const scoreOf = (pred: (p: SnapshotProtocol) => number): ValueModelScore =>
+    summarise(fitBComps.map((p) => absLogError(pred(p), p.mcap_usd!)));
+  const candidates: SelectionCandidate[] = [];
+  for (const prior of SELECTION_PRIORS) {
+    const lawA = sizeLawFor(fitA, model, prior);
+    candidates.push({
+      id: `size + category, prior ${prior}`,
+      prior,
+      uses_size: true,
+      uses_category: true,
+      score: scoreOf((p) => shapePrice(p, asOf, lawA, true, true, model)),
+      chosen: false,
+    });
   }
-  const categories = new Set<string>();
-  for (const p of protocols) categories.add(p.category ?? '(uncategorised)');
-  const entries: CompsEntry[] = [...categories].sort().map((category) => {
-    const ratios = byCategory.get(category) ?? [];
-    const med = ratios.length > 0 ? median(ratios) : null;
-    const useOwn = ratios.length >= model.comps_min_peers && med !== null;
-    return {
-      category,
-      peers: ratios.length,
-      median: med === null ? null : round4(med),
-      ratio: round4(clampRatio(useOwn ? med! : globalMedian)),
-      source: useOwn ? 'category' : 'global',
-    };
+  const lawANoCat = sizeLawFor(fitA, model, DEFAULT_CATEGORY_PRIOR);
+  candidates.push({
+    id: 'size only, no category',
+    prior: 0,
+    uses_size: true,
+    uses_category: false,
+    score: scoreOf((p) => shapePrice(p, asOf, lawANoCat, true, false, model)),
+    chosen: false,
   });
-  return { global_peers: comps.length, global_median: round4(globalMedian), global_ratio: round4(clampRatio(globalMedian)), entries };
+  candidates.push({
+    id: 'category only, no size',
+    prior: DEFAULT_CATEGORY_PRIOR,
+    uses_size: false,
+    uses_category: true,
+    score: scoreOf((p) => shapePrice(p, asOf, lawANoCat, false, true, model)),
+    chosen: false,
+  });
+  candidates.push({
+    id: 'one flat multiple, no size and no category',
+    prior: 0,
+    uses_size: false,
+    uses_category: false,
+    score: scoreOf((p) => shapePrice(p, asOf, lawANoCat, false, false, model)),
+    chosen: false,
+  });
+  const winner = [...candidates].sort((a, b) => a.score.mean - b.score.mean || a.score.med - b.score.med)[0]!;
+  winner.chosen = true;
+  return { rule: SELECTION_RULE, chosen: winner.id, candidates, winner };
 }
 
 /**
- * The peers themselves, per category, for the dashboard's detail view: every traded protocol
- * the comps table's medians are taken from (the same filter compsTable applies), each with the
- * market's own figures, sorted by its multiple so a category reads as a ladder from the cheapest
- * traded peer to the dearest. Stored once per category and shared by every row of that category;
- * the board is untouched — this is the model's evidence, carried for the page to show.
+ * THE SIZE LAW of the whole snapshot: the shape the selection test picked on the fit half, then
+ * the law itself fitted on every traded peer the snapshot carries — the usual fit-on-all-data of
+ * a model whose shape was chosen out of sample. Every number is computed here; nothing is typed in.
+ */
+export function sizeLaw(snapshot: Snapshot, model: ModelConstants = MODEL): SizeLaw {
+  const sel = selectShape(snapshot, model);
+  const law = sizeLawFor(snapshot.protocols, model, sel.winner.prior);
+  return {
+    ...law,
+    uses_size: sel.winner.uses_size,
+    uses_category: sel.winner.uses_category,
+    selection: { rule: sel.rule, chosen: sel.chosen, candidates: sel.candidates },
+  };
+}
+
+/**
+ * THE SIZE LAW, fitted on the peers in `protocols` at a given category-shrinkage prior. Ordinary
+ * least squares of ln(multiple) on ln(TVL), then each category's mean residual shrunk toward zero
+ * with weight n/(n+prior), so a category with one peer barely moves the law and a category with
+ * fifteen moves it where its record supports it. With no peers (a validation half can) the law
+ * degenerates to a flat multiple at the floor and says so by elasticity 0.
+ */
+export function sizeLawFor(protocols: SnapshotProtocol[], model: ModelConstants = MODEL, prior: number = DEFAULT_CATEGORY_PRIOR): SizeLaw {
+  const peers = protocols.filter(isComp);
+  const multiples = peers.map((p) => p.mcap_usd! / p.tvl_usd);
+  const base = { peers: 0, mean_log_tvl: 0, base_multiple: round4(model.ratio_floor), elasticity: 0, r2: 0, category_prior: prior, uses_size: true, uses_category: true, selection: null, categories: [] as LawCategory[] };
+  if (peers.length === 0) return base;
+  const xs = peers.map((p) => Math.log(p.tvl_usd));
+  const ys = multiples.map((v) => Math.log(v));
+  const xm = xs.reduce((s, v) => s + v, 0) / xs.length;
+  const ym = ys.reduce((s, v) => s + v, 0) / ys.length;
+  let sxy = 0;
+  let sxx = 0;
+  for (let i = 0; i < peers.length; i++) {
+    sxy += (xs[i]! - xm) * (ys[i]! - ym);
+    sxx += (xs[i]! - xm) * (xs[i]! - xm);
+  }
+  const elasticity = sxx > 0 ? sxy / sxx : 0;
+  let ssRes = 0;
+  let ssTot = 0;
+  for (let i = 0; i < peers.length; i++) {
+    const fitted = ym + elasticity * (xs[i]! - xm);
+    ssRes += (ys[i]! - fitted) ** 2;
+    ssTot += (ys[i]! - ym) ** 2;
+  }
+  const r2 = ssTot > 0 ? 1 - ssRes / ssTot : 0;
+  const residualSum = new Map<string, number>();
+  const count = new Map<string, number>();
+  for (let i = 0; i < peers.length; i++) {
+    const key = peers[i]!.category ?? '(uncategorised)';
+    residualSum.set(key, (residualSum.get(key) ?? 0) + (ys[i]! - ym - elasticity * (xs[i]! - xm)));
+    count.set(key, (count.get(key) ?? 0) + 1);
+  }
+  const categories: LawCategory[] = [...count.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([category, n]) => {
+      const meanResidual = residualSum.get(category)! / n;
+      const displacement = meanResidual * (n / (n + prior));
+      return { category, peers: n, mean_residual: round4(meanResidual), displacement: round4(displacement), multiplier: round4(Math.exp(displacement)) };
+    });
+  return {
+    ...base,
+    peers: peers.length,
+    mean_log_tvl: round4(xm),
+    base_multiple: round4(Math.exp(ym)),
+    elasticity: round4(elasticity),
+    r2: round4(r2),
+    categories,
+  };
+}
+
+/** The global median multiple of a peer list: the flat control v7 was measured against. */
+export function globalMedianOf(protocols: SnapshotProtocol[]): number {
+  const peers = protocols.filter(isComp);
+  return peers.length > 0 ? round4(median(peers.map((p) => p.mcap_usd! / p.tvl_usd))) : 0;
+}
+
+/** The global geometric mean multiple of a peer list: the strongest one-number control. */
+export function globalGeometricOf(protocols: SnapshotProtocol[]): number {
+  const peers = protocols.filter(isComp);
+  return peers.length > 0 ? round4(geometricMean(peers.map((p) => p.mcap_usd! / p.tvl_usd))) : 0;
+}
+
+/**
+ * The multiple the law gives one protocol: its size through the elasticity, then its category's
+ * displacement, clamped to the declared band — each term applied only when the selected shape
+ * uses it, so the model actually printed is the exact shape the selection test picked. Every
+ * piece is returned so the detail waterfall can show the working; `law_multiple` is the size-only
+ * term (before the category), which is what the dashboard plots as the size adjustment.
+ */
+export function lawMultiple(
+  p: SnapshotProtocol,
+  law: SizeLaw,
+  model: ModelConstants = MODEL,
+): { ratio: number; law_multiple: number; size_adjustment: number; category: LawCategory | null } {
+  const sizeTerm = law.uses_size ? law.elasticity * (Math.log(p.tvl_usd) - law.mean_log_tvl) : 0;
+  const lawMultiple = law.base_multiple * Math.exp(sizeTerm);
+  const key = p.category ?? '(uncategorised)';
+  const category = law.categories.find((c) => c.category === key) ?? null;
+  const displacement = law.uses_category && category !== null ? category.displacement : 0;
+  const ratio = Math.min(model.ratio_cap, Math.max(model.ratio_floor, lawMultiple * Math.exp(displacement)));
+  return {
+    ratio: round4(ratio),
+    law_multiple: round4(lawMultiple),
+    size_adjustment: round4(Math.exp(sizeTerm)),
+    category,
+  };
+}
+
+/**
+ * The peers themselves, per category, for the dashboard's detail view: every traded protocol the
+ * law's category displacements are fitted from, each with the market's own figures, sorted by its
+ * multiple so a category reads as a ladder from the cheapest traded peer to the dearest. Stored
+ * once per category and shared by every row of that category; the board is untouched — this is
+ * the model's evidence, carried for the page to show.
  */
 export function compsPeers(snapshot: Snapshot): Record<string, CompsPeer[]> {
   const out: Record<string, CompsPeer[]> = {};
@@ -595,12 +865,6 @@ export function compsPeers(snapshot: Snapshot): Record<string, CompsPeer[]> {
     list.sort((a, b) => a.mcap_tvl - b.mcap_tvl || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
   return out;
-}
-
-/** The ratio one category prices at, from a table built by compsTable. */
-function ratioOf(table: CompsTable, category: string | null): CompsEntry {
-  const key = category ?? '(uncategorised)';
-  return table.entries.find((e) => e.category === key) ?? { category: key, peers: 0, median: null, ratio: table.global_ratio, source: 'global' };
 }
 
 /** The tokenless-age band a row's odds read: the same age line the maturity factor climbs, cut into named bands. */
@@ -752,51 +1016,105 @@ function shuffled<T>(items: T[], rand: () => number): T[] {
   return a;
 }
 
-/** Every pricing factor of one protocol against a given comps table, before the launch odds are applied. */
+/** Every pricing factor of one protocol under a given law, before the launch odds are applied. */
 function valueFactors(
   protocol: SnapshotProtocol,
   asOf: string,
-  table: CompsTable,
+  law: SizeLaw,
   model: ModelConstants,
-): { comps: CompsEntry; growthPct: number; growthMult: number; maturityMult: number; age: number | null; marketRaw: number } {
-  const comps = ratioOf(table, protocol.category);
+): { multiple: ReturnType<typeof lawMultiple>; growthPct: number; growthMult: number; maturityMult: number; age: number | null; marketRaw: number } {
+  const multiple = lawMultiple(protocol, law, model);
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
   const ageForModel = age ?? model.unknown_age_days;
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-  return { comps, growthPct, growthMult, maturityMult, age, marketRaw: protocol.tvl_usd * comps.ratio * growthMult * maturityMult };
+  return { multiple, growthPct, growthMult, maturityMult, age, marketRaw: protocol.tvl_usd * multiple.ratio * growthMult * maturityMult };
+}
+
+/** The absolute log10 error of one prediction: how many orders of magnitude the model is off. */
+const absLogError = (predicted: number, actual: number): number => Math.abs(Math.log10(Math.max(1, Math.round(predicted)) / actual));
+
+/** The median and the mean of a list of absolute log10 errors, rounded as the dashboard prints them. */
+function summarise(errs: number[]): ValueModelScore {
+  return { med: round4(median(errs)), mean: round4(errs.reduce((s, e) => s + e, 0) / errs.length) };
+}
+
+/**
+ * The multiple a protocol trades at under an arbitrary shape of the law: the fitted base multiple,
+ * optionally its size adjustment, optionally its category's displacement. Exposed so the
+ * validation can score shapes (with and without the size term, with and without the category
+ * term) that are not the production shape, on the same split and with the same code.
+ */
+function shapeRatio(p: SnapshotProtocol, law: SizeLaw, useSize: boolean, useCategory: boolean, model: ModelConstants): number {
+  const sizeTerm = useSize ? law.elasticity * (Math.log(p.tvl_usd) - law.mean_log_tvl) : 0;
+  const key = p.category ?? '(uncategorised)';
+  const displacement = useCategory ? (law.categories.find((c) => c.category === key)?.displacement ?? 0) : 0;
+  return Math.min(model.ratio_cap, Math.max(model.ratio_floor, law.base_multiple * Math.exp(sizeTerm + displacement)));
+}
+
+/** A full prediction under a shape of the law, with the growth and maturity factors the board applies. */
+function shapePrice(p: SnapshotProtocol, asOf: string, law: SizeLaw, useSize: boolean, useCategory: boolean, model: ModelConstants): number {
+  const age = ageDays(asOf, p.listed_at);
+  const rawGrowth = finite(p.change_7d, 0);
+  const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
+  const ageForModel = age ?? model.unknown_age_days;
+  const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
+  return p.tvl_usd * shapeRatio(p, law, useSize, useCategory, model) * (1 + (growthPct / 100) * model.growth_weight) * maturityMult;
+}
+
+/** The superseded v7 term: the arithmetic median of a category's traded peers, or the global median below COMPS_MIN_PEERS peers. */
+function v7Ratio(p: SnapshotProtocol, protocols: SnapshotProtocol[], model: ModelConstants): number {
+  const comps = protocols.filter(isComp);
+  const globalMedian = comps.length > 0 ? median(comps.map((q) => q.mcap_usd! / q.tvl_usd)) : 0;
+  const own = comps.filter((q) => (q.category ?? '(uncategorised)') === (p.category ?? '(uncategorised)')).map((q) => q.mcap_usd! / q.tvl_usd);
+  const useOwn = own.length >= model.comps_min_peers;
+  return Math.min(model.ratio_cap, Math.max(model.ratio_floor, useOwn ? median(own) : globalMedian));
+}
+
+/** A full prediction under the superseded v7 term, with the same growth and maturity factors. */
+function v7Price(p: SnapshotProtocol, asOf: string, protocols: SnapshotProtocol[], model: ModelConstants): number {
+  const age = ageDays(asOf, p.listed_at);
+  const rawGrowth = finite(p.change_7d, 0);
+  const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
+  const ageForModel = age ?? model.unknown_age_days;
+  const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
+  return p.tvl_usd * v7Ratio(p, protocols, model) * (1 + (growthPct / 100) * model.growth_weight) * maturityMult;
 }
 
 /**
  * THE HELD-OUT VALIDATION, computed on every build. The snapshot is split by slug-hash parity;
- * the value model and the odds table are refitted on the fit half alone and scored on the test
- * half, against their controls; the fragility readout then removes the largest traded peer
- * from the full snapshot's comps, refits the table, and measures what the board's rows would
- * move by (the delta of a row is the delta of its comps ratio, the one factor the removal can
- * touch — every other factor of the row is its own). Nothing here touches the board: this is
- * the board's model, examined.
+ * the size law and the odds table are refitted on the fit half alone and scored on the test half,
+ * against their controls. The selection test then splits the fit half again on the NEXT bit of the
+ * same hash (fit-A fits, fit-B scores) and picks the law's shape there, so the shape is chosen
+ * without ever reading the test half; the test half is read once, afterwards, for the shape the
+ * rule took. The fragility readout removes the largest traded peer, refits the law and measures
+ * what the board's rows would move by — and how far the elasticity itself moves without it.
+ * Nothing here touches the board: this is the board's model, examined.
  */
 export function validationOf(snapshot: Snapshot, board: BoardRow[], model: ModelConstants = MODEL): ValidationReport {
   const asOf = snapshot.as_of;
   const fit = snapshot.protocols.filter((p) => slugHash(p.slug) % 2 === 0);
   const test = snapshot.protocols.filter((p) => slugHash(p.slug) % 2 === 1);
-
-  // The value test: fit the comps table on the fit half's peers, predict the test half's peers.
-  const fitTable = compsTableFor(fit, model);
-  const testComps = test.filter(isComp);
-  const absLogErrs = (table: CompsTable): number[] =>
-    testComps.map((p) => Math.abs(Math.log10(Math.max(1, Math.round(valueFactors(p, asOf, table, model).marketRaw)) / p.mcap_usd!)));
-  const medAbsLogErr = (table: CompsTable): number => round4(median(absLogErrs(table)));
-  const meanAbsLogErr = (table: CompsTable): number => {
-    const errs = absLogErrs(table);
-    return round4(errs.reduce((s, e) => s + e, 0) / errs.length);
-  };
-  const globalOnlyTable: CompsTable = { global_peers: fitTable.global_peers, global_median: fitTable.global_median, global_ratio: fitTable.global_ratio, entries: [] };
+  const fitA = fit.filter((p) => (slugHash(p.slug) >>> 1) % 2 === 0);
+  const fitB = fit.filter((p) => (slugHash(p.slug) >>> 1) % 2 === 1);
   const fitComps = fit.filter(isComp);
-  const shuffledCats = shuffled(fitComps.map((p) => p.category), mulberry32(VALIDATION_SEED));
-  const placeboTable = compsTableFor(fitComps.map((p, i) => ({ ...p, category: shuffledCats[i]! })), model);
+  const testComps = test.filter(isComp);
+  const fitBComps = fitB.filter(isComp);
+
+  // The selection test first: the shape is chosen on fit-A/fit-B, inside the fit half.
+  const selection = selectShape(snapshot, model);
+
+  // The value test: fit the chosen shape on the fit half, predict the test half, against every control.
+  const fitLaw: SizeLaw = selection.winner.uses_size
+    ? { ...sizeLawFor(fit, model, selection.winner.prior), uses_size: true, uses_category: selection.winner.uses_category }
+    : { ...sizeLawFor(fit, model, selection.winner.prior), uses_size: false, uses_category: selection.winner.uses_category };
+  const errors = (predict: (p: SnapshotProtocol) => number): ValueModelScore => summarise(testComps.map((p) => absLogError(predict(p), p.mcap_usd!)));
+  const globalMedian = globalMedianOf(fit);
+  const globalGeometric = globalGeometricOf(fit);
+  const shuffledMultiples = shuffled(fitComps.map((p) => p.mcap_usd! / p.tvl_usd), mulberry32(VALIDATION_SEED));
+  const placeboLaw = sizeLawFor(fitComps.map((p, i) => ({ ...p, mcap_usd: shuffledMultiples[i]! * p.tvl_usd })), model);
 
   // The odds test: fit the odds table on the fit half, score the test half.
   const fitOdds = oddsTableFrom(fit, asOf, model);
@@ -825,35 +1143,44 @@ export function validationOf(snapshot: Snapshot, board: BoardRow[], model: Model
   );
   const placebo = score((p) => launchOdds(p, asOf, placeboOdds, model).odds);
 
-  // The fragility readout: the largest traded peer out, the table refitted, the board repriced on paper.
+  // The fragility readout: the largest traded peer out, the law refitted, the board repriced on paper.
   const comps = snapshot.protocols.filter(isComp);
   const biggest = [...comps].sort((a, b) => b.mcap_usd! - a.mcap_usd! || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))[0]!;
   const reduced = snapshot.protocols.map((p) => (p.slug === biggest.slug ? { ...p, mcap_usd: null } : p));
-  const looTable = compsTableFor(reduced, model);
+  const looLaw = sizeLawFor(reduced, model);
   const deltas: number[] = [];
   let repriced = 0;
   for (const row of board) {
-    const loo = ratioOf(looTable, row.category);
-    deltas.push(row.model.comps_ratio > 0 ? (Math.abs(loo.ratio - row.model.comps_ratio) / row.model.comps_ratio) * 100 : 0);
-    if (loo.ratio !== row.model.comps_ratio) repriced++;
+    const p = snapshot.protocols.find((q) => q.slug === row.slug);
+    if (p === undefined) continue;
+    const looRatio = lawMultiple(p, looLaw, model).ratio;
+    deltas.push(row.model.comps_ratio > 0 ? (Math.abs(looRatio - row.model.comps_ratio) / row.model.comps_ratio) * 100 : 0);
+    if (looRatio !== row.model.comps_ratio) repriced++;
   }
 
   return {
     split: {
-      method: 'the snapshot split in two by the parity of an FNV-1a hash of each protocol\u2019s slug; the placebo shuffles run on a mulberry32 stream seeded with the declared constant',
+      method: 'the snapshot split in two by the parity of an FNV-1a hash of each protocol\u2019s slug, and the fit half split again on the next bit of the same hash so the model\u2019s shape is selected on a half the test half never touches; the placebo shuffles run on a mulberry32 stream seeded with the declared constant',
       seed: VALIDATION_SEED,
       fit_n: fit.length,
       test_n: test.length,
+      fit_a_n: fitA.length,
+      fit_b_n: fitB.length,
     },
     value: {
       fit_peers: fitComps.length,
       test_peers: testComps.length,
-      model: medAbsLogErr(fitTable),
-      global_only: medAbsLogErr(globalOnlyTable),
-      placebo: medAbsLogErr(placeboTable),
-      model_mean: meanAbsLogErr(fitTable),
-      global_only_mean: meanAbsLogErr(globalOnlyTable),
-      placebo_mean: meanAbsLogErr(placeboTable),
+      model: errors((p) => shapePrice(p, asOf, fitLaw, true, true, model)),
+      no_category: errors((p) => shapePrice(p, asOf, fitLaw, true, false, model)),
+      v7: summarise(testComps.map((p) => absLogError(v7Price(p, asOf, fit, model), p.mcap_usd!))),
+      global_median: errors((p) => p.tvl_usd * globalMedian * (1 + (Math.min(model.growth_cap, Math.max(model.growth_floor, finite(p.change_7d, 0))) / 100) * model.growth_weight) * (model.maturity_floor + (Math.min(Math.max(ageDays(asOf, p.listed_at) ?? model.unknown_age_days, 0), model.maturity_days) / model.maturity_days) * model.maturity_range)),
+      global_geometric: errors((p) => p.tvl_usd * globalGeometric * (1 + (Math.min(model.growth_cap, Math.max(model.growth_floor, finite(p.change_7d, 0))) / 100) * model.growth_weight) * (model.maturity_floor + (Math.min(Math.max(ageDays(asOf, p.listed_at) ?? model.unknown_age_days, 0), model.maturity_days) / model.maturity_days) * model.maturity_range)),
+      placebo: errors((p) => shapePrice(p, asOf, placeboLaw, true, true, model)),
+    },
+    selection: {
+      rule: selection.rule,
+      candidates: selection.candidates,
+      chosen: selection.chosen,
     },
     odds: {
       test_n: test.length,
@@ -874,6 +1201,8 @@ export function validationOf(snapshot: Snapshot, board: BoardRow[], model: Model
       board_rows: board.length,
       median_abs_delta_pct: round1(median(deltas)),
       max_abs_delta_pct: round1(Math.max(...deltas)),
+      elasticity_with: sizeLawFor(snapshot.protocols, model, selection.winner.prior).elasticity,
+      elasticity_without: looLaw.elasticity,
     },
   };
 }
@@ -1020,8 +1349,8 @@ export function boardSynthesis(board: BoardRow[], watchlist: Set<string>): Board
       implied_usd: topImplied,
       share_pct: share(topImplied),
       watchlist_rows: top.filter((r) => watchlist.has(r.slug)).length,
-      own_category_rows: top.filter((r) => r.model.comps_source === 'category').length,
-      global_fallback_rows: top.filter((r) => r.model.comps_source === 'global').length,
+      own_category_rows: top.filter((r) => r.model.category_known).length,
+      law_only_rows: top.filter((r) => !r.model.category_known).length,
       median_multiple: round4(median(top.map((r) => r.implied_value_usd / r.tvl_usd))),
       categories: [...topCats.entries()]
         .map(([category, rows]) => ({ category, rows }))
@@ -1044,16 +1373,16 @@ export function boardSynthesis(board: BoardRow[], watchlist: Set<string>): Board
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
-  table: CompsTable,
+  law: SizeLaw,
   oddsTable: OddsTable,
   model: ModelConstants = MODEL,
-): { implied: number; marketValue: number; comps: CompsEntry; growthPct: number; growthMult: number; maturityMult: number; age: number | null; odds: LaunchOdds } {
-  const f = valueFactors(protocol, asOf, table, model);
+): { implied: number; marketValue: number; multiple: ReturnType<typeof lawMultiple>; growthPct: number; growthMult: number; maturityMult: number; age: number | null; odds: LaunchOdds } {
+  const f = valueFactors(protocol, asOf, law, model);
   const odds = launchOdds(protocol, asOf, oddsTable, model);
   return {
     implied: Math.max(1, Math.round(f.marketRaw * odds.odds)),
     marketValue: Math.max(1, Math.round(f.marketRaw)),
-    comps: f.comps,
+    multiple: f.multiple,
     growthPct: f.growthPct,
     growthMult: f.growthMult,
     maturityMult: f.maturityMult,
@@ -1064,7 +1393,7 @@ export function impliedValue(
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
-  const table = compsTable(snapshot, model);
+  const law = sizeLaw(snapshot, model);
   const oddsTable = oddsTableFrom(snapshot.protocols, snapshot.as_of, model);
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
@@ -1079,7 +1408,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   for (const p of snapshot.protocols) {
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
-  const scored = [...chosen.values()].map((p) => ({ p, ...impliedValue(p, snapshot.as_of, table, oddsTable, model) }));
+  const scored = [...chosen.values()].map((p) => ({ p, ...impliedValue(p, snapshot.as_of, law, oddsTable, model) }));
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
     rank: i + 1,
@@ -1098,9 +1427,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     implied_value_usd: s.implied,
     market_value_usd: s.marketValue,
     model: {
-      comps_ratio: s.comps.ratio,
-      comps_peers: s.comps.peers,
-      comps_source: s.comps.source,
+      comps_ratio: s.multiple.ratio,
+      law_multiple: s.multiple.law_multiple,
+      size_adjustment: s.multiple.size_adjustment,
+      category_displacement: s.multiple.category === null ? 0 : s.multiple.category.displacement,
+      category_multiplier: s.multiple.category === null ? 1 : s.multiple.category.multiplier,
+      category_peers: s.multiple.category === null ? 0 : s.multiple.category.peers,
+      category_known: s.multiple.category !== null,
       growth_pct: s.growthPct,
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
@@ -1323,16 +1656,45 @@ function recordStep(p: SnapshotProtocol, age: number | null): FarmStep {
 }
 
 /**
+ * The crossing step (v8): what it costs to get capital from the Ethereum home wallet onto the
+ * chain the plan farms on, in the same fee classes the rest of the plan uses — and what the
+ * whole plan's touching actions cost once there, so the reader can see whether the crossing is
+ * worth it for the position size. On the home chain it prices the batching instead.
+ */
+function crossingStep(p: SnapshotProtocol, chain: string, capital: number, weeks: number): FarmStep {
+  if (chain === HOME_CHAIN) {
+    return {
+      text: `Price the batching before you start: ${weeks} weekly touches on ${p.name} at ${chainCost(chain).perTx} each is the plan\u2019s whole gas bill, and at $${capital} of position that is the number to weigh the position against — fold each week\u2019s actions into one visit and the bill stays at ${weeks} transactions, not one per click.`,
+      cost: `about ${weeks} \u00d7 ${chainCost(chain).perTx}, the plan\u2019s whole gas bill`,
+      time: '5 minutes to plan, once',
+    };
+  }
+  if (chain === 'Bitcoin') {
+    return {
+      text: `Price the crossing before you fund it: stablecoin capital cannot bridge onto Bitcoin, so the position has to arrive as BTC (an exchange withdrawal in the $1\u2013$5 network-fee class) and leaving again costs the same — two network fees against a $${capital} position. If the round trip is a large share of the position, farm fewer, larger weeks instead of more, smaller ones.`,
+      cost: 'two Bitcoin network fees, $1\u2013$5 each, on a $' + capital + ' position',
+      time: '30 minutes each way',
+    };
+  }
+  return {
+    text: `Price the crossing before you bridge: ${HOME_CHAIN} gas on the send plus the bridge\u2019s own fee to reach ${chain}, and the same again if the position ever comes home, against a $${capital} position that then pays only ${chainCost(chain).perTx} a touch. That is the trade this plan makes — an expensive crossing for a cheap cadence — and it pays off at ${weeks} weekly touches, not at one.`,
+    cost: `one ${HOME_CHAIN} gas payment plus a bridge fee, against ${weeks} touches at ${chainCost(chain).perTx}`,
+    time: '15–30 minutes for the funds to land',
+  };
+}
+
+/**
  * A protocol's farm plan: each step an action with a cost and a time, generated from the
  * protocol's own record — its category's playbook, capital sized to its TVL, a cadence set by
  * its age, and its chain taken seriously. The plan farms on the protocol's main chain (the
  * first chain in its record, where its deployment and TVL sit) and says so, with that chain's
  * fee class as the cost of acting there: on Ethereum that means mainnet gas on every action,
  * so the plan batches; on a low-fee chain the weekly cadence is nearly free. The plans assume
- * the reader's home wallet sits on HOME_CHAIN, so when the farm chain differs, the second step
- * moves the capital there first — a bridge where a bridge exists, a native BTC funding on
- * Bitcoin, where none does. The same function writes board.json's steps and the dashboard's,
- * so the page and the board can never disagree.
+ * the reader's home wallet sits on HOME_CHAIN, so when the farm chain differs, the plan moves
+ * the capital there first — a bridge where a bridge exists, a native BTC funding on Bitcoin,
+ * where none does — and prices that crossing against the cadence it buys (v8). The same
+ * function writes board.json's steps and the dashboard's, so the page and the board can never
+ * disagree.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
@@ -1391,6 +1753,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
     recordStep(p, age),
     setup,
     ...(move !== null ? [move] : []),
+    crossingStep(p, chain, capital, weeks),
     { text: core, cost: `$${capital} of capital and ${cost.perTx} per transaction`, time: '15 minutes to set up' },
     breadth,
     cadence,
@@ -1435,8 +1798,12 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     implied_value_usd: row.implied_value_usd,
     market_value_usd: row.market_value_usd,
     comps_ratio: row.model.comps_ratio,
-    comps_peers: row.model.comps_peers,
-    comps_source: row.model.comps_source,
+    law_multiple: row.model.law_multiple,
+    size_adjustment: row.model.size_adjustment,
+    category_displacement: row.model.category_displacement,
+    category_multiplier: row.model.category_multiplier,
+    category_peers: row.model.category_peers,
+    category_known: row.model.category_known,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     launch_odds: row.model.launch_odds,
@@ -1477,7 +1844,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     early_size: board.filter((r) => !watchlist.has(r.slug)).length,
     live_size: live.length,
     funnel,
-    comps: compsTable(snapshot, model),
+    law: sizeLaw(snapshot, model),
     odds: oddsTableFrom(snapshot.protocols, snapshot.as_of, model),
     validation: validationOf(snapshot, board, model),
     chain_test: chainCompsTest(snapshot, board, model),

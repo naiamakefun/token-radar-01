@@ -94,6 +94,6 @@ process.stdout.write(
     `${radar.funnel.product_set_aside} wrapped/staked/restaking products, ${radar.funnel.cex_set_aside} exchange listings and ` +
     `${radar.funnel.versioned_set_aside} versioned pools set aside, ${board.length} rows ranked ` +
     `(all ${snapshot.watchlist.length} watchlist slugs covered, ${radar.early_size} below the floor)\n` +
-    `token radar: comps from ${radar.comps.global_peers} traded protocols, global median mcap/TVL ${radar.comps.global_median}; wrote ${join(out, 'board.json')}, ` +
+    `token radar: size law fitted on ${radar.law.peers} traded peers: base multiple ${radar.law.base_multiple} at ${Math.round(Math.exp(radar.law.mean_log_tvl) / 1e6)}M TVL, elasticity ${radar.law.elasticity} (r2 ${radar.law.r2}), ${radar.law.categories.length} category displacements; wrote ${join(out, 'board.json')}, ` +
     `${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
