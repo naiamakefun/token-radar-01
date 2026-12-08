@@ -1,0 +1,4 @@
+# The program's output directory (RULES.txt, Run it: mkdir -p out && MAKEFUN_OUTPUT_DIR=out ...).
+# It is rebuilt from the snapshot on every run and is not part of the entry.
+out/
+node_modules/
