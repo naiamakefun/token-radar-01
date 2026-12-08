@@ -277,6 +277,41 @@ group('the size law carried in the data', () => {
   }
 });
 
+// The size ladder: the five rungs the page prints in its model prose and its ladder table. The
+// page's first cut typed these five numbers by hand and mixed two median conventions in one
+// sentence (0.870 = upper-middle of rung 2, 0.169 = lower-middle of rung 4). They are now computed
+// by the build and carried in the data, and this group recomputes every one of them from the
+// snapshot: the cut is by TVL rank (floor(k*n/5) boundaries, peers sorted by TVL then slug), and
+// the median is one convention — the middle value, or the mean of the two middle values.
+group('the size ladder printed in the model panel', () => {
+  const peers = snapshot.protocols
+    .filter(isComp)
+    .sort((a, b) => a.tvl_usd - b.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const n = peers.length;
+  expect('ladder', 'peer count', n, L.peers);
+  expect('ladder', 'five rungs', (L.quintiles ?? []).length, 5);
+  for (let k = 0; k < 5 && k < (L.quintiles ?? []).length; k++) {
+    const rung = peers.slice(Math.floor((k * n) / 5), Math.floor(((k + 1) * n) / 5));
+    const mine = {
+      tvl_low_usd: rung[0].tvl_usd,
+      tvl_high_usd: rung[rung.length - 1].tvl_usd,
+      peers: rung.length,
+      median_multiple: round4(median(rung.map((p) => p.mcap_usd / p.tvl_usd))),
+    };
+    const theirs = L.quintiles[k];
+    expect('ladder', `rung ${k + 1}.peers`, mine.peers, theirs.peers);
+    expect('ladder', `rung ${k + 1}.tvl_low_usd`, mine.tvl_low_usd, theirs.tvl_low_usd);
+    expect('ladder', `rung ${k + 1}.tvl_high_usd`, mine.tvl_high_usd, theirs.tvl_high_usd);
+    expect('ladder', `rung ${k + 1}.median_multiple`, mine.median_multiple, theirs.median_multiple);
+  }
+  // And the ladder says what the model panel argues: a negative gradient, printed as it comes out.
+  const meds = (L.quintiles ?? []).map((q) => q.median_multiple);
+  if (meds.length === 5) {
+    expect('ladder', 'the two ends bracket a fall', meds[4] < meds[0], true);
+    expect('ladder', 'the largest rung is the smallest multiple', Math.min(...meds), meds[4]);
+  }
+});
+
 group('the selection test', () => {
   const candidates = [];
   for (const prior of SELECTION_PRIORS) {

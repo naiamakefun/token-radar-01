@@ -39,8 +39,10 @@
 // (0.6930 against 0.6930) and trailed it on the mean (0.8585 against 0.8432), and 101 of the
 // board's 197 rows sat on the global fallback. The reason is in the snapshot: the multiple a
 // protocol trades at falls with its size. Median mcap/TVL by TVL quintile of the traded peers
-// runs 0.654, 0.870, 0.342, 0.169, 0.040 — a $20M protocol and a $20B protocol are not the same
-// business at the same multiple, and a category median cannot say so.
+// runs 0.6544, 0.6745, 0.3424, 0.1708, 0.0349 — a $20M protocol and a $20B protocol are not the
+// same business at the same multiple, and a category median cannot say so. (Those five rungs are
+// computed on every build by sizeQuintiles and carried in the data, so the page prints them from
+// the snapshot rather than restating them by hand.)
 //
 // So the model fits a law instead of taking a median per bucket:
 //
@@ -257,6 +259,23 @@ export interface SizeLaw {
   /** The selection test that picked the shape: every candidate's score on fit-B, and which won. Filled by the build. */
   selection: { rule: string; chosen: string; candidates: SelectionCandidate[] } | null;
   categories: LawCategory[];
+  /**
+   * The size gradient, stated as five rungs the page prints instead of restating numbers by hand.
+   * Computed on every build from the same peers the law is fitted on; one median convention, all
+   * five rungs, so the page cannot mix an upper-middle value in one rung with a lower-middle one
+   * in another.
+   */
+  quintiles: SizeQuintile[];
+}
+
+/** One rung of the size ladder: the traded peers in one TVL quintile, and their median multiple. */
+export interface SizeQuintile {
+  /** The rung's TVL range: the cut is by rank, so these are the smallest and largest peer in it. */
+  tvl_low_usd: number;
+  tvl_high_usd: number;
+  peers: number;
+  /** The rung's median multiple: its middle value, or the mean of its two middle values. */
+  median_multiple: number;
 }
 
 /** One traded peer behind the law: its name and the market's own figures for it. */
@@ -736,6 +755,34 @@ export function selectShape(snapshot: Snapshot, model: ModelConstants = MODEL): 
 }
 
 /**
+ * THE SIZE LADDER: the traded peers cut into five contiguous rungs by TVL rank, and each rung's
+ * median mcap/TVL. It is the flat statement of the gradient the law fits — five numbers, each one
+ * a median of the peers inside it, all five computed the same way (the middle value, or the mean of
+ * the two middle values). The cut is by rank, as even as the peer count allows, so no rung is
+ * chosen by a TVL threshold someone picked by eye; the rung's own range is carried with it, so a
+ * reader can see which sizes each number speaks for.
+ */
+export function sizeQuintiles(protocols: SnapshotProtocol[]): SizeQuintile[] {
+  const peers = protocols.filter(isComp).sort((a, b) => a.tvl_usd - b.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const n = peers.length;
+  if (n < 5) return [];
+  const out: SizeQuintile[] = [];
+  for (let k = 0; k < 5; k++) {
+    const from = Math.floor((k * n) / 5);
+    const to = Math.floor(((k + 1) * n) / 5);
+    const rung = peers.slice(from, to);
+    if (rung.length === 0) continue;
+    out.push({
+      tvl_low_usd: rung[0]!.tvl_usd,
+      tvl_high_usd: rung[rung.length - 1]!.tvl_usd,
+      peers: rung.length,
+      median_multiple: round4(median(rung.map((p) => p.mcap_usd! / p.tvl_usd))),
+    });
+  }
+  return out;
+}
+
+/**
  * THE SIZE LAW of the whole snapshot: the shape the selection test picked on the fit half, then
  * the law itself fitted on every traded peer the snapshot carries — the usual fit-on-all-data of
  * a model whose shape was chosen out of sample. Every number is computed here; nothing is typed in.
@@ -748,6 +795,7 @@ export function sizeLaw(snapshot: Snapshot, model: ModelConstants = MODEL): Size
     uses_size: sel.winner.uses_size,
     uses_category: sel.winner.uses_category,
     selection: { rule: sel.rule, chosen: sel.chosen, candidates: sel.candidates },
+    quintiles: sizeQuintiles(snapshot.protocols),
   };
 }
 
@@ -761,7 +809,7 @@ export function sizeLaw(snapshot: Snapshot, model: ModelConstants = MODEL): Size
 export function sizeLawFor(protocols: SnapshotProtocol[], model: ModelConstants = MODEL, prior: number = DEFAULT_CATEGORY_PRIOR): SizeLaw {
   const peers = protocols.filter(isComp);
   const multiples = peers.map((p) => p.mcap_usd! / p.tvl_usd);
-  const base = { peers: 0, mean_log_tvl: 0, base_multiple: round4(model.ratio_floor), elasticity: 0, r2: 0, category_prior: prior, uses_size: true, uses_category: true, selection: null, categories: [] as LawCategory[] };
+  const base = { peers: 0, mean_log_tvl: 0, base_multiple: round4(model.ratio_floor), elasticity: 0, r2: 0, category_prior: prior, uses_size: true, uses_category: true, selection: null, categories: [] as LawCategory[], quintiles: [] as SizeQuintile[] };
   if (peers.length === 0) return base;
   const xs = peers.map((p) => Math.log(p.tvl_usd));
   const ys = multiples.map((v) => Math.log(v));

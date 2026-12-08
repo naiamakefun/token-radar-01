@@ -59,16 +59,28 @@ if (slug) {
 }
 
 // 3. A filtered view: the board narrowed by a category, so the reader sees the filters working.
+//    The scroll is the board's top edge, nudged down if that would leave the model panel's quintile
+//    sentence cut at the frame's bottom: the sentence is a figure the page argues from, and a frame
+//    that shows half of it shows a truncated number list. Never scrolls up past the board anchor, so
+//    the filtered board stays the frame's subject.
 if (category) {
   const { page, ctx } = await open(`cat=${encodeURIComponent(category)}`, 1320);
-  await page.evaluate(() => {
+  const framed = await page.evaluate(() => {
     const el = document.getElementById('boardwrap');
-    if (el !== null) window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - 190));
+    const boardY = el !== null ? Math.max(0, el.getBoundingClientRect().top + window.scrollY - 190) : 0;
+    const para = [...document.querySelectorAll('section.block p')].find((x) => x.textContent.includes('median multiple runs'));
+    let y = boardY;
+    if (para) {
+      const need = para.getBoundingClientRect().bottom + window.scrollY + 16 - window.innerHeight;
+      if (need > y) y = need;
+    }
+    window.scrollTo(0, y);
+    return { boardY, y, sentenceEnd: para ? Math.round(para.getBoundingClientRect().bottom + window.scrollY) : null };
   });
   await page.waitForTimeout(300);
   const count = await page.evaluate(() => document.getElementById('count')?.textContent ?? '');
   await page.screenshot({ path: join(shotsDir, '3-filtered.png') });
-  process.stdout.write(`filtered frame: ${count}\n`);
+  process.stdout.write(`filtered frame: ${count} (board top at ${Math.round(framed.boardY)}, frame at ${Math.round(framed.y)})\n`);
   await ctx.close();
 }
 

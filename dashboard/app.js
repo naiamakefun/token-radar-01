@@ -355,8 +355,17 @@
     var L = D.law;
     var entries = L.categories.slice().sort(function (a, b) { return b.peers - a.peers || (a.category < b.category ? -1 : 1); });
     var meanSize = Math.exp(L.mean_log_tvl);
+    // The size ladder, printed from the law's own five rungs: every number here is a median of the
+    // traded peers in that rung, computed by the build, so the sentence below cannot drift from the
+    // data it describes. (v8's first cut typed these five numbers by hand and mixed two median
+    // conventions in one sentence; the reviewer caught it, and this is the fix.)
+    var rungs = L.quintiles || [];
+    var rungNums = rungs.map(function (q) { return q.median_multiple.toFixed(4); });
+    var ladder = rungs.length === 5
+      ? 'the traded peers\u2019 median multiple runs ' + rungNums[0] + ' in the smallest TVL quintile, ' + rungNums[1] + ' in the second, then ' + rungNums.slice(2, 4).join(', ') + ' and ' + rungNums[4] + ' as size grows'
+      : 'the traded peers\u2019 median multiple falls as size grows';
     var s = '<section class="block"><h2>How this radar values</h2>' +
-      '<p>The model does not price a protocol at its category\u2019s median multiple. It fits <strong>the market\u2019s own size law</strong>: how many dollars of market cap the snapshot\u2019s traded peers carry per dollar of TVL, as a function of how large the protocol is. On this snapshot that gradient is steep and negative — the traded peers\u2019 median multiple runs 0.654 in the smallest TVL quintile, 0.870 in the second, then 0.342, 0.169 and 0.040 as size grows — so a $20M protocol and a $20B protocol are not the same business at the same multiple, and a category median cannot say so.</p>' +
+      '<p>The model does not price a protocol at its category\u2019s median multiple. It fits <strong>the market\u2019s own size law</strong>: how many dollars of market cap the snapshot\u2019s traded peers carry per dollar of TVL, as a function of how large the protocol is. On this snapshot that gradient is steep and negative — ' + ladder + ' — so a $20M protocol and a $20B protocol are not the same business at the same multiple, and a category median cannot say so.</p>' +
       '<p>Fitted on all <strong>' + L.peers + '</strong> traded peers by least squares in logs: ' +
       '<span class="mono">multiple = ' + L.base_multiple.toFixed(4) + ' \u00d7 (TVL / ' + money(meanSize) + ')^' + L.elasticity.toFixed(4) + ' \u00d7 (category displacement)</span>. ' +
       'The base multiple is what a protocol of the peer mean size (' + money(meanSize) + ' of TVL) trades at; the elasticity says the multiple falls ' + Math.abs(L.elasticity * 100).toFixed(1) + '% per 100% more TVL; and a category\u2019s displacement is its traded peers\u2019 average distance from the law at their own sizes, shrunk toward zero with weight n/(n+' + L.category_prior + '), so one peer barely moves the law and fifteen move it where their record supports it. Every category is priced this way — no hard fallback bucket. R\u00b2 of the size fit on this snapshot: ' + L.r2.toFixed(3) + '.</p>' +
@@ -382,6 +391,7 @@
   // measured: a term that trails its control is printed trailing.
   function validationHtml() {
     var V = D.validation;
+    var L = D.law;
     var f4 = function (n) { return n.toFixed(4); };
     var cmp = function (a, b) { return a < b ? 'beat' : (a > b ? 'trail' : 'tie'); };
     var cmps = function (a, b) { return a < b ? 'beats' : (a > b ? 'trails' : 'ties'); };
@@ -398,6 +408,19 @@
     var selRows = sel.candidates.slice().sort(function (a, b) { return a.score.mean - b.score.mean || a.score.med - b.score.med; }).map(function (c) {
       return '<tr' + (c.chosen ? ' class="med"' : '') + '><td>' + esc(c.id) + (c.chosen ? ' — chosen' : '') + '</td><td>' + f4(c.score.med) + '</td><td>' + f4(c.score.mean) + '</td></tr>';
     }).join('');
+    // The size ladder as its own table, so the five numbers the model panel argues from are printed
+    // here too, with their ranges and peer counts, and dev/check-validation.mjs recomputes every one
+    // of them from the snapshot: a figure in the prose that the check does not hold is a figure the
+    // reader has to trust.
+    var rungs = L.quintiles || [];
+    var ladderRows = rungs.map(function (q, i) {
+      return '<tr><td>' + (i + 1) + ' (smallest' + (i === 4 ? ', largest' : '') + ')</td><td>' + money(q.tvl_low_usd) + ' – ' + money(q.tvl_high_usd) + '</td><td>' + q.peers + '</td><td>' + q.median_multiple.toFixed(4) + '</td></tr>';
+    }).join('');
+    var ladderTable = rungs.length === 5
+      ? '<h3 class="steps">The size ladder the law replaces the category median with</h3>' +
+        '<p>Every traded peer in the snapshot, cut into five rungs by TVL rank (as even as ' + L.peers + ' peers allow) and each rung\u2019s median mcap/TVL printed as it comes out. One convention for all five — the middle value, or the mean of the two middle values — so the ladder cannot mix an upper-middle number in one rung with a lower-middle one in another. This is the gradient the law above fits; the rung cut is by rank, not by a TVL threshold picked by eye.</p>' +
+        '<table class="mini"><thead><tr><th>TVL quintile</th><th>Peer TVL range</th><th>Traded peers</th><th>Median mcap/TVL</th></tr></thead><tbody>' + ladderRows + '</tbody></table>'
+      : '';
     return '<h3 class="steps">Held-out validation — the fitted terms, tested on protocols they were not fitted on</h3>' +
       '<p>The snapshot is split in two by the parity of a hash of each protocol\u2019s slug: <strong>' + V.split.fit_n + ' protocols fit, ' + V.split.test_n + ' protocols test</strong>. The law is refitted on the fit half alone and scored on the test half; the placebos shuffle labels deterministically (seed ' + V.split.seed + ') and refit, so a term that only memorised its labels scores no better than its placebo. The program recomputes this block on every build, and an independent check recomputes every figure from the snapshot.</p>' +
       '<table class="mini"><thead><tr><th>Value test — ' + V.value.test_peers + ' traded test peers, fitted on ' + V.value.fit_peers + '</th><th>Median |log10 error|</th><th>Mean |log10 error|</th></tr></thead><tbody>' +
@@ -412,6 +435,7 @@
       '<h3 class="steps">How the shape was chosen — inside the fit half, before the test was read</h3>' +
       '<p>' + esc(sel.rule) + ' The fit half split ' + V.split.fit_a_n + ' / ' + V.split.fit_b_n + ' protocols. The rule chose <strong>' + esc(sel.chosen) + '</strong>. This is the whole search: no other shape was tried, and the production law was then fitted on all ' + D.law.peers + ' peers at that prior.</p>' +
       '<table class="mini"><thead><tr><th>Candidate shape (fitted on fit-A, scored on fit-B)</th><th>Median |log10 error|</th><th>Mean |log10 error|</th></tr></thead><tbody>' + selRows + '</tbody></table>' +
+      ladderTable +
       '<table class="mini"><thead><tr><th>Odds test — ' + V.odds.test_n + ' test protocols, ' + V.odds.test_tokened + ' of them launched</th><th>Brier score</th><th>Log loss</th></tr></thead><tbody>' +
       '<tr class="med"><td>full odds (category × age × growth)</td><td>' + f4(V.odds.model_brier) + '</td><td>' + f4(V.odds.model_logloss) + '</td></tr>' +
       '<tr><td>category share alone</td><td>' + f4(V.odds.category_only_brier) + '</td><td>' + f4(V.odds.category_only_logloss) + '</td></tr>' +
@@ -419,7 +443,8 @@
       '<tr><td>placebo — launch labels shuffled</td><td>' + f4(V.odds.placebo_brier) + '</td><td>' + f4(V.odds.placebo_logloss) + '</td></tr>' +
       '</tbody></table>' +
       '<p>' + oddsVerdict + '</p>' +
-      '<p><strong>Fragility.</strong> Take out the single largest traded peer — ' + esc(V.loo.removed_peer) + ' (' + esc(V.loo.removed_category) + ') — refit the law and reprice the board on paper: <strong>' + V.loo.rows_repriced + ' of ' + V.loo.board_rows + ' rows move</strong>, by a median of ' + V.loo.median_abs_delta_pct.toFixed(1) + '% and at most ' + V.loo.max_abs_delta_pct.toFixed(1) + '%. The size gradient itself barely moves — the elasticity goes from ' + V.loo.elasticity_with.toFixed(4) + ' to ' + V.loo.elasticity_without.toFixed(4) + ' — but it moves everywhere at once, because every row is priced through it, so no single peer carries this board even though every row leans on the same fitted slope. The row that moves most is the one whose own category lost its largest peer; the test says so rather than hiding it.</p>';
+      '<p><strong>Fragility.</strong> Take out the single largest traded peer — ' + esc(V.loo.removed_peer) + ' (' + esc(V.loo.removed_category) + ') — refit the law and reprice the board on paper: <strong>' + V.loo.rows_repriced + ' of ' + V.loo.board_rows + ' rows move</strong>, by a median of ' + V.loo.median_abs_delta_pct.toFixed(1) + '% and at most ' + V.loo.max_abs_delta_pct.toFixed(1) + '%. The size gradient itself barely moves — the elasticity goes from ' + V.loo.elasticity_with.toFixed(4) + ' to ' + V.loo.elasticity_without.toFixed(4) + ' — but it moves everywhere at once, because every row is priced through it, so no single peer carries this board even though every row leans on the same fitted slope. The row that moves most is the one whose own category lost its largest peer; the test says so rather than hiding it.</p>' +
+      '<p class="sub">Every figure in this block is also written as plain source in <span class="mono">heldout-summary.js</span>, generated by the program on this run from the sealed snapshot — so a reader of the dossier gets the numbers themselves, not only the code that renders them.</p>';
   }
 
   // The campaign record: this entry's own development rates, printed as measured — intervals,
